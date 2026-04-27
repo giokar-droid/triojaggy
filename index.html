@@ -4,6 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
   <title>Scorecard — Mai Zero</title>
+  <meta name="app-version" content="1.2.0" />
+  <meta name="app-build-date" content="2026-04-28" />
+  <!--
+    Scorecard PWA · v1.2.0 · build 2026-04-28
+    Per verificare la versione: cerca "APP_VERSION" nello script.
+  -->
 
   <!-- PWA -->
   <link rel="manifest" href="manifest.webmanifest" />
@@ -55,6 +61,12 @@
     // ═════════════════════════════════════════════════════════════════════════
     // CONFIG
     // ═════════════════════════════════════════════════════════════════════════
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // VERSION — bump every release so we know what's deployed
+    // ═════════════════════════════════════════════════════════════════════════
+    const APP_VERSION = '1.2.0';
+    const APP_BUILD_DATE = '2026-04-28';
 
     const BLOCKS = {
       soldi:        { id:'soldi',        name:'SOLDI',        tagline:'pipeline → chiusure',     required:true,  order:1, accent:'#E8594F', accentSoft:'rgba(232,89,79,0.10)',  accentGlow:'rgba(232,89,79,0.35)',
@@ -257,8 +269,9 @@
       const [cfg, setCfg] = useState(loadCfg());
       const [state, setState] = useState(null);
       const [view, setView] = useState('today');
-      const [syncStatus, setSyncStatus] = useState('idle'); // idle | syncing | ok | error | offline
+      const [syncStatus, setSyncStatus] = useState('idle'); // idle | syncing | ok | pending | error | offline
       const [lastSync, setLastSync] = useState(null);
+      const [backendVersion, setBackendVersion] = useState(null);
       const [toast, setToast] = useState(null);
       const [celebrate, setCelebrate] = useState(false);
       const [addModal, setAddModal] = useState(null);
@@ -311,6 +324,7 @@
           const merged = reconcile(serverState, stillPending);
           setState(merged);
           saveCache(merged);
+          setBackendVersion(raw.version || 'pre-1.2');
           setSyncStatus(stillPending.length ? 'pending' : 'ok');
           setLastSync(new Date());
           setTimeout(() => setSyncStatus('idle'), 1500);
@@ -473,7 +487,8 @@
           <div className="relative z-10 max-w-2xl mx-auto px-5 pt-4 pb-32">
             <Header state={state} levelInfo={levelInfo} syncStatus={syncStatus}
                     onSettings={() => setShowSettings(true)}
-                    onRefresh={() => refreshFromServer()} />
+                    onRefresh={() => refreshFromServer()}
+                    backendVersion={backendVersion} />
 
             {view === 'today' && (
               <TodayView state={state} todayLogs={todayLogs} xEarnedToday={xEarnedToday}
@@ -492,10 +507,28 @@
           {addModal && <AddTaskModal block={addModal.block} onAdd={(t,p) => { addTask(addModal.block, t, p); setAddModal(null); }} onClose={() => setAddModal(null)} />}
           {toast && <Toast toast={toast} />}
           {celebrate && <Confetti />}
-          {showSettings && <SettingsSheet cfg={cfg} onSave={(c) => { saveCfg(c); setCfg(c); setShowSettings(false); refreshFromServer(); }}
+          {showSettings && <SettingsSheet cfg={cfg}
+                                           onSave={(c) => { saveCfg(c); setCfg(c); setShowSettings(false); refreshFromServer(); }}
                                            onReset={() => { if (confirm('Disconnetti dal Sheet? La cache locale resta, la sync si ferma.')) { localStorage.removeItem(CFG_KEY); setCfg(null); setShowSettings(false); } }}
                                            onClose={() => setShowSettings(false)}
-                                           lastSync={lastSync} syncStatus={syncStatus} />}
+                                           onForceUpdate={async () => {
+                                             if (!confirm('Forza aggiornamento app?\n\nVerranno cancellate la cache e i service worker. La pagina si ricaricherà e prenderà l\'ultima versione dal server.')) return;
+                                             try {
+                                               // unregister all service workers
+                                               if ('serviceWorker' in navigator) {
+                                                 const regs = await navigator.serviceWorker.getRegistrations();
+                                                 await Promise.all(regs.map(r => r.unregister()));
+                                               }
+                                               // delete caches
+                                               if (window.caches) {
+                                                 const keys = await caches.keys();
+                                                 await Promise.all(keys.map(k => caches.delete(k)));
+                                               }
+                                             } catch (e) { console.warn(e); }
+                                             // hard reload bypassing cache
+                                             window.location.reload(true);
+                                           }}
+                                           lastSync={lastSync} syncStatus={syncStatus} backendVersion={backendVersion} />}
         </div>
       );
     }
@@ -503,10 +536,11 @@
     // ═════════════════════════════════════════════════════════════════════════
     // HEADER
     // ═════════════════════════════════════════════════════════════════════════
-    function Header({ state, levelInfo, syncStatus, onSettings, onRefresh }) {
+    function Header({ state, levelInfo, syncStatus, onSettings, onRefresh, backendVersion }) {
       const now = new Date();
       const day = now.toLocaleDateString('it-IT', { weekday: 'long' });
       const date = now.toLocaleDateString('it-IT', { day: 'numeric', month: 'long' });
+      const versionMatch = !backendVersion || backendVersion === APP_VERSION;
       return (
         <div className="mb-6">
           <div className="flex items-start justify-between mb-4">
@@ -538,14 +572,21 @@
               <div className="h-full rounded-full transition-all duration-700"
                    style={{ width: `${levelInfo.progress*100}%`, background: 'linear-gradient(90deg, #D4A535 0%, #E8B84F 100%)' }} />
             </div>
+            <div className="mt-2 flex items-center justify-end gap-1.5">
+              <button onClick={onSettings}
+                      className="text-[9px] font-mono opacity-40 hover:opacity-80 tracking-wider px-1.5 py-0.5 rounded"
+                      style={{ background: versionMatch ? 'transparent' : 'rgba(232,89,79,0.1)', color: versionMatch ? undefined : '#E8594F' }}>
+                v{APP_VERSION}{backendVersion && backendVersion !== APP_VERSION ? ` ⇄ ${backendVersion}` : ''}
+              </button>
+            </div>
           </div>
         </div>
       );
     }
 
     function SyncBadge({ status, onClick }) {
-      const color = status === 'ok' ? '#8FB562' : status === 'error' ? '#E8594F' : status === 'offline' ? '#888' : status === 'syncing' ? '#D4A535' : 'rgba(255,255,255,0.4)';
-      const label = status === 'offline' ? 'offline' : status === 'error' ? 'errore' : status === 'syncing' ? 'sync…' : status === 'ok' ? 'sync' : null;
+      const color = status === 'ok' ? '#8FB562' : status === 'pending' ? '#D4A535' : status === 'error' ? '#E8594F' : status === 'offline' ? '#888' : status === 'syncing' ? '#D4A535' : 'rgba(255,255,255,0.4)';
+      const label = status === 'offline' ? 'offline' : status === 'pending' ? 'in coda' : status === 'error' ? 'errore' : status === 'syncing' ? 'sync…' : status === 'ok' ? 'sync' : null;
       const Icon = status === 'offline' ? I.CloudOff : status === 'syncing' ? I.Refresh : I.Cloud;
       return (
         <button onClick={onClick} className="flex items-center gap-1 px-2 py-1.5 rounded-full opacity-60 hover:opacity-100" title="Sincronizza ora">
@@ -1089,7 +1130,7 @@
       );
     }
 
-    function SettingsSheet({ cfg, onSave, onReset, onClose, lastSync, syncStatus }) {
+    function SettingsSheet({ cfg, onSave, onReset, onClose, lastSync, syncStatus, backendVersion, onForceUpdate }) {
       const [url, setUrl] = useState(cfg.url);
       const [token, setToken] = useState(cfg.token);
       return (
@@ -1100,9 +1141,35 @@
               <button onClick={onClose} className="opacity-60 p-1"><I.X size={18}/></button>
             </div>
 
+            <div className="mb-4 p-3 rounded-lg" style={{ background: 'rgba(212,165,53,0.06)', border: '1px solid rgba(212,165,53,0.2)' }}>
+              <div className="text-[10px] uppercase tracking-[0.15em] opacity-70 font-mono mb-2" style={{ color: '#D4A535' }}>Versione</div>
+              <div className="grid grid-cols-2 gap-3 text-[12px]">
+                <div>
+                  <div className="opacity-50 text-[10px] font-mono uppercase tracking-wider">App (frontend)</div>
+                  <div className="font-mono">{APP_VERSION}</div>
+                  <div className="opacity-40 text-[10px] font-mono">{APP_BUILD_DATE}</div>
+                </div>
+                <div>
+                  <div className="opacity-50 text-[10px] font-mono uppercase tracking-wider">Sheet (backend)</div>
+                  <div className="font-mono">{backendVersion || '—'}</div>
+                  <div className="opacity-40 text-[10px] font-mono">{backendVersion ? 'sincronizzato' : 'sconosciuto'}</div>
+                </div>
+              </div>
+              {backendVersion && backendVersion !== APP_VERSION && (
+                <div className="mt-3 text-[11px] px-2 py-1.5 rounded" style={{ background: 'rgba(232,89,79,0.1)', color: '#E8594F' }}>
+                  ⚠ Versioni disallineate. Aggiorna {Number(backendVersion.replace(/\./g,'')) < Number(APP_VERSION.replace(/\./g,'')) ? 'il backend (apps-script.gs)' : "l'app (index.html)"}.
+                </div>
+              )}
+              <button onClick={onForceUpdate}
+                      className="w-full mt-3 py-2 rounded-lg text-[11px] uppercase tracking-wider font-mono opacity-70 hover:opacity-100"
+                      style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)' }}>
+                ↻ Forza aggiornamento (svuota cache)
+              </button>
+            </div>
+
             <div className="mb-5 p-3 rounded-lg" style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)' }}>
               <div className="text-[10px] uppercase tracking-[0.15em] opacity-60 font-mono mb-1">Stato sync</div>
-              <div className="text-[13px]">{syncStatus === 'ok' ? '✓ Sincronizzato' : syncStatus === 'error' ? '⚠ Errore' : syncStatus === 'offline' ? '● Offline' : syncStatus === 'syncing' ? '↻ Sync…' : '—'}</div>
+              <div className="text-[13px]">{syncStatus === 'ok' ? '✓ Sincronizzato' : syncStatus === 'pending' ? '◐ In coda…' : syncStatus === 'error' ? '⚠ Errore' : syncStatus === 'offline' ? '● Offline' : syncStatus === 'syncing' ? '↻ Sync…' : '—'}</div>
               {lastSync && <div className="text-[11px] opacity-50 mt-1 font-mono">Ultimo sync: {lastSync.toLocaleTimeString('it-IT')}</div>}
             </div>
 
