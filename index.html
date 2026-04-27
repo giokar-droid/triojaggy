@@ -140,21 +140,80 @@
       return j;
     }
 
-    // Queue per operazioni offline
+    // Queue per operazioni offline / pending
     const loadQueue = () => { try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch { return []; } };
     const saveQueue = (q) => localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
-    const enqueue = (op) => { const q = loadQueue(); q.push({ ...op, queued_at: Date.now() }); saveQueue(q); };
+    const enqueue = (op) => { const q = loadQueue(); q.push({ ...op, queued_at: Date.now(), attempts: 0 }); saveQueue(q); };
 
     async function flushQueue(cfg, onOk) {
       const q = loadQueue();
       if (!q.length) return true;
       const remaining = [];
       for (const op of q) {
-        try { await apiPost(cfg, op.action, op.payload); onOk && onOk(op); }
-        catch (e) { remaining.push(op); }
+        try {
+          await apiPost(cfg, op.action, op.payload);
+          onOk && onOk(op);
+        } catch (e) {
+          // keep in queue, increment attempts; drop if too many
+          op.attempts = (op.attempts || 0) + 1;
+          if (op.attempts < 8) remaining.push(op);
+          else console.warn('dropping op after 8 attempts', op);
+        }
       }
       saveQueue(remaining);
       return remaining.length === 0;
+    }
+
+    // Apply pending queue ops to a server-fetched state (merge, don't overwrite)
+    function reconcile(serverState, queue) {
+      // make a working copy
+      let tasks = [...serverState.tasks];
+      let logs  = [...serverState.logs];
+      let totalXp = serverState.totalXp;
+      let streak = serverState.streak;
+      let lastActiveDate = serverState.lastActiveDate;
+
+      const taskById = (id) => tasks.findIndex(t => t.id === id);
+      const logById  = (id) => logs.findIndex(l => l.id === id);
+
+      for (const op of queue) {
+        const p = op.payload || {};
+        if (op.action === 'add_task') {
+          if (taskById(p.id) === -1) {
+            tasks.push({ id: p.id, block: p.block, title: p.title, priority: p.priority || 2, status: 'open', notes: p.notes || '', dueDate: '' });
+          }
+        } else if (op.action === 'log_action') {
+          // The client uses p.log_id as the optimistic id; server respects it.
+          const localLogId = p.log_id || ('l-q-' + (op.queued_at || Date.now()));
+          if (logById(localLogId) === -1) {
+            logs.push({ id: localLogId, date: p.date, block: p.block, taskId: p.task_id || null, title: p.title, xp: p.xp_earned || 0, earnsX: !!p.earns_x, timestamp: new Date(op.queued_at || Date.now()).toISOString() });
+            totalXp += p.xp_earned || 0;
+            if (p.task_id) {
+              const i = taskById(p.task_id);
+              if (i >= 0) tasks[i] = { ...tasks[i], status: 'done' };
+            }
+            if (p.new_streak !== undefined) streak = p.new_streak;
+            lastActiveDate = p.date;
+          }
+        } else if (op.action === 'undo_log') {
+          // Try matching by id; if log already gone from server (because undo succeeded), we still subtract xp once
+          const idx = logs.findIndex(l => l.id === p.log_id);
+          if (idx >= 0) {
+            const removed = logs[idx];
+            logs.splice(idx, 1);
+            totalXp = Math.max(0, totalXp - (removed.xp || p.xp_to_remove || 0));
+          } else {
+            totalXp = Math.max(0, totalXp - (p.xp_to_remove || 0));
+          }
+          if (p.task_id) {
+            const ti = taskById(p.task_id);
+            if (ti >= 0) tasks[ti] = { ...tasks[ti], status: 'open' };
+          }
+        } else if (op.action === 'delete_task') {
+          tasks = tasks.filter(t => t.id !== p.id);
+        }
+      }
+      return { tasks, logs, totalXp, streak, lastActiveDate };
     }
 
     // Cache locale dello stato completo
@@ -235,18 +294,24 @@
         if (!cfg || !navigator.onLine) { setSyncStatus('offline'); return; }
         if (!quiet) setSyncStatus('syncing');
         try {
+          // first, try to flush whatever we have pending
           await flushQueue(cfg);
+          // re-read remaining queue (some may have failed)
+          const stillPending = loadQueue();
+          // fetch server state
           const raw = await apiGet(cfg);
-          const newState = {
+          const serverState = {
             tasks: (raw.tasks || []).map(normalizeTask),
             logs:  (raw.logs  || []).map(normalizeLog),
             totalXp: Number(raw.settings?.total_xp) || 0,
             streak: Number(raw.settings?.streak) || 0,
             lastActiveDate: raw.settings?.last_active_date || null,
           };
-          setState(newState);
-          saveCache(newState);
-          setSyncStatus('ok');
+          // overlay still-pending ops on top of server truth
+          const merged = reconcile(serverState, stillPending);
+          setState(merged);
+          saveCache(merged);
+          setSyncStatus(stillPending.length ? 'pending' : 'ok');
           setLastSync(new Date());
           setTimeout(() => setSyncStatus('idle'), 1500);
         } catch (e) {
@@ -286,7 +351,9 @@
         if (hitsThree) xp += XP.threeX;
         if (isLate && requiredXToday === 0 && BLOCKS[block].required) xp += XP.streakSave;
 
-        const tmpId = 'l-tmp-' + Date.now();
+        // Use queued_at-based ID so it matches what reconcile() generates from the queue
+        const queuedAt = Date.now();
+        const tmpId = 'l-q-' + queuedAt;
         const newLog = { id: tmpId, date: today, block, taskId, title, xp, earnsX, timestamp: now.toISOString() };
 
         // streak
@@ -308,15 +375,16 @@
         };
         setState(newState); saveCache(newState);
 
-        // queue sync
-        const payload = { date: today, block, task_id: taskId, title, xp_earned: xp, earns_x: earnsX, new_streak: newStreak };
+        // queue sync — manually push so we control queued_at to match the optimistic id
+        const q = loadQueue();
+        q.push({ action: 'log_action', payload: { log_id: tmpId, date: today, block, task_id: taskId, title, xp_earned: xp, earns_x: earnsX, new_streak: newStreak }, queued_at: queuedAt, attempts: 0 });
+        saveQueue(q);
         if (cfg && navigator.onLine) {
           setSyncStatus('syncing');
-          apiPost(cfg, 'log_action', payload)
-            .then(() => { setSyncStatus('ok'); setTimeout(() => setSyncStatus('idle'), 1500); })
-            .catch(() => { enqueue({ action: 'log_action', payload }); setSyncStatus('error'); setTimeout(() => setSyncStatus('idle'), 2000); });
-        } else {
-          enqueue({ action: 'log_action', payload });
+          flushQueue(cfg).then(allOk => {
+            setSyncStatus(allOk ? 'ok' : 'pending');
+            setTimeout(() => setSyncStatus('idle'), 1200);
+          });
         }
 
         // UX feedback
@@ -328,37 +396,54 @@
         if (navigator.vibrate) navigator.vibrate(earnsX ? [10, 40, 10] : 10);
       };
 
+      // Enqueue + try to flush immediately. The queue is always the source
+      // of truth for "pending" ops, so refresh can preserve them.
+      const enqueueAndFlush = (action, payload) => {
+        enqueue({ action, payload });
+        if (cfg && navigator.onLine) {
+          // fire and forget; status updates happen via refresh
+          flushQueue(cfg).then(allOk => {
+            setSyncStatus(allOk ? 'ok' : 'pending');
+            setTimeout(() => setSyncStatus('idle'), 1200);
+          });
+        }
+      };
+
       const addTask = (block, title, priority) => {
-        const tmpId = 't-tmp-' + Date.now();
+        const tmpId = 't-' + Date.now() + '-' + Math.random().toString(36).slice(2,6);
         const newTask = { id: tmpId, block, title, priority, status: 'open', notes: '', dueDate: '' };
         const ns = { ...state, tasks: [...state.tasks, newTask] };
         setState(ns); saveCache(ns);
-        const payload = { id: tmpId, block, title, priority, notes: '' };
-        if (cfg && navigator.onLine) apiPost(cfg, 'add_task', payload).catch(() => enqueue({ action: 'add_task', payload }));
-        else enqueue({ action: 'add_task', payload });
+        enqueueAndFlush('add_task', { id: tmpId, block, title, priority, notes: '' });
       };
 
       const deleteTask = (id) => {
         const ns = { ...state, tasks: state.tasks.filter(t => t.id !== id) };
         setState(ns); saveCache(ns);
-        if (cfg && navigator.onLine) apiPost(cfg, 'delete_task', { id }).catch(() => enqueue({ action: 'delete_task', payload: { id } }));
-        else enqueue({ action: 'delete_task', payload: { id } });
+        enqueueAndFlush('delete_task', { id });
+      };
+
+      const undoLog = (logId) => {
+        if (!state?.logs.length) return;
+        const target = state.logs.find(l => l.id === logId);
+        if (!target) return;
+        const ns = {
+          ...state,
+          logs: state.logs.filter(l => l.id !== logId),
+          totalXp: Math.max(0, state.totalXp - target.xp),
+          tasks: target.taskId ? state.tasks.map(t => t.id === target.taskId ? { ...t, status: 'open' } : t) : state.tasks,
+        };
+        setState(ns); saveCache(ns);
+        pushToast({ type: 'ok', text: `Annullato · −${target.xp} XP` });
+        // ALSO: cancel any still-pending log_action with the same id (idempotency on client side)
+        const q = loadQueue().filter(op => !(op.action === 'log_action' && op.payload && op.payload.log_id === logId));
+        saveQueue(q);
+        enqueueAndFlush('undo_log', { log_id: target.id, task_id: target.taskId, xp_to_remove: target.xp });
       };
 
       const undoLast = () => {
         if (!state?.logs.length) return;
-        const last = state.logs[state.logs.length - 1];
-        const ns = {
-          ...state,
-          logs: state.logs.slice(0, -1),
-          totalXp: Math.max(0, state.totalXp - last.xp),
-          tasks: last.taskId ? state.tasks.map(t => t.id === last.taskId ? { ...t, status: 'open' } : t) : state.tasks,
-        };
-        setState(ns); saveCache(ns);
-        pushToast({ type: 'ok', text: `Annullato · −${last.xp} XP` });
-        const payload = { log_id: last.id, task_id: last.taskId, xp_to_remove: last.xp };
-        if (cfg && navigator.onLine) apiPost(cfg, 'undo_log', payload).catch(() => enqueue({ action: 'undo_log', payload }));
-        else enqueue({ action: 'undo_log', payload });
+        undoLog(state.logs[state.logs.length - 1].id);
       };
 
       const pickNext = () => {
@@ -394,10 +479,10 @@
               <TodayView state={state} todayLogs={todayLogs} xEarnedToday={xEarnedToday}
                          requiredXToday={requiredXToday} dayStatus={dayStatus} isLate={isLate}
                          pickForMe={pickForMe} setPickForMe={setPickForMe} pickNext={pickNext}
-                         logAction={logAction} setAddModal={setAddModal} undoLast={undoLast} />
+                         logAction={logAction} setAddModal={setAddModal} undoLast={undoLast} undoLog={undoLog} />
             )}
             {view === 'tasks' && (
-              <TasksView state={state} logAction={logAction} deleteTask={deleteTask} setAddModal={setAddModal} />
+              <TasksView state={state} logAction={logAction} deleteTask={deleteTask} setAddModal={setAddModal} undoLog={undoLog} />
             )}
             {view === 'week' && <WeekView state={state} />}
           </div>
@@ -474,7 +559,7 @@
     // TODAY VIEW
     // ═════════════════════════════════════════════════════════════════════════
 
-    function TodayView({ state, todayLogs, xEarnedToday, requiredXToday, dayStatus, isLate, pickForMe, setPickForMe, pickNext, logAction, setAddModal, undoLast }) {
+    function TodayView({ state, todayLogs, xEarnedToday, requiredXToday, dayStatus, isLate, pickForMe, setPickForMe, pickNext, logAction, setAddModal, undoLast, undoLog }) {
       const statusLabel = dayStatus === 'won' ? 'GIORNATA VINTA' : dayStatus === 'ok' ? 'GIORNATA OK' : dayStatus === 'min' ? 'MINIMA' : 'AZZERATA';
       const statusColor = dayStatus === 'won' ? '#D4A535' : dayStatus === 'ok' ? '#8FB562' : dayStatus === 'min' ? '#D4A535' : '#E8594F';
 
@@ -537,13 +622,16 @@
                 todayLogs={todayLogs.filter(l => l.block === bid)}
                 openTasks={state.tasks.filter(t => t.block === bid && t.status === 'open')}
                 onLog={(title, taskId) => logAction(bid, title, taskId)}
+                onUndoLog={undoLog}
                 onAdd={() => setAddModal({ block: bid })} />
             ))}
           </div>
 
-          {state.logs.length > 0 && (
-            <button onClick={undoLast} className="mt-6 mx-auto flex items-center gap-1.5 text-[11px] opacity-40 hover:opacity-70">
-              <I.Undo size={12} /> annulla ultima azione
+          {todayLogs.length > 0 && (
+            <button onClick={undoLast}
+                    className="mt-6 w-full flex items-center justify-center gap-2 py-2.5 rounded-lg border opacity-70 hover:opacity-100 active:scale-[0.99]"
+                    style={{ borderColor: 'rgba(255,255,255,0.12)', background: 'rgba(255,255,255,0.02)' }}>
+              <I.Undo size={14} /> <span className="text-[12px]">annulla ultima azione</span>
             </button>
           )}
         </div>
@@ -586,7 +674,7 @@
       );
     }
 
-    function BlockCard({ block, earned, todayLogs, openTasks, onLog, onAdd }) {
+    function BlockCard({ block, earned, todayLogs, openTasks, onLog, onUndoLog, onAdd }) {
       const [exp, setExp] = useState(false);
       const top = openTasks.sort((a,b) => a.priority - b.priority).slice(0, exp ? 99 : 2);
       const sug = block.suggestions.slice(0, 3);
@@ -607,19 +695,31 @@
                 </div>
               </div>
               {earned ? (
-                <div className="flex items-center gap-1 px-2 py-1 rounded-full" style={{ background: block.accent }}>
+                <button onClick={() => {
+                  if (confirm(`Annullare la X di ${block.name}?\n\nVerranno tolti gli XP guadagnati e la task tornerà aperta.`)) {
+                    // undo all logs of this block today (usually 1)
+                    todayLogs.forEach(l => onUndoLog && onUndoLog(l.id));
+                  }
+                }} className="flex items-center gap-1 px-2 py-1 rounded-full active:scale-95"
+                   style={{ background: block.accent }} title="Tocca per annullare">
                   <I.Check size={11} stroke={3} style={{ color: '#0B0B0D' }}/>
                   <span className="text-[10px] font-bold tracking-wider" style={{ color: '#0B0B0D' }}>X</span>
-                </div>
+                </button>
               ) : (<div className="text-[10px] opacity-40 font-mono">— X</div>)}
             </div>
 
             {todayLogs.length > 0 && (
               <div className="mb-3 flex flex-wrap gap-1.5">
                 {todayLogs.map(l => (
-                  <div key={l.id} className="text-[11px] px-2 py-1 rounded-md flex items-center gap-1" style={{ background: 'rgba(255,255,255,0.04)' }}>
+                  <div key={l.id} className="text-[11px] pl-2 pr-1 py-1 rounded-md flex items-center gap-1 group" style={{ background: 'rgba(255,255,255,0.04)' }}>
                     <I.Check size={10} style={{ color: block.accent }}/>
                     <span className="opacity-70">{l.title}</span>
+                    <button onClick={() => onUndoLog && onUndoLog(l.id)}
+                            className="ml-1 p-0.5 rounded opacity-50 hover:opacity-100 active:scale-90"
+                            title="Annulla questa azione"
+                            style={{ background: 'rgba(255,255,255,0.06)' }}>
+                      <I.X size={10}/>
+                    </button>
                   </div>
                 ))}
               </div>
@@ -663,11 +763,19 @@
     // ═════════════════════════════════════════════════════════════════════════
     // TASKS VIEW
     // ═════════════════════════════════════════════════════════════════════════
-    function TasksView({ state, logAction, deleteTask, setAddModal }) {
+    function TasksView({ state, logAction, deleteTask, setAddModal, undoLog }) {
       const [filter, setFilter] = useState('all');
       const filtered = filter === 'all' ? state.tasks : state.tasks.filter(t => t.block === filter);
       const open = filtered.filter(t => t.status === 'open').sort((a,b) => a.priority - b.priority);
       const done = filtered.filter(t => t.status === 'done').slice(-10).reverse();
+
+      // Helper: find the most recent log for a given task id (so we can undo it)
+      const findLastLogForTask = (taskId) => {
+        for (let i = state.logs.length - 1; i >= 0; i--) {
+          if (state.logs[i].taskId === taskId) return state.logs[i];
+        }
+        return null;
+      };
 
       return (
         <div>
@@ -696,12 +804,26 @@
             <div className="mt-8">
               <div className="text-[10px] uppercase tracking-[0.2em] opacity-40 mb-2 font-mono">chiuse di recente</div>
               <div className="space-y-1">
-                {done.map(t => (
-                  <div key={t.id} className="flex items-center gap-2 text-[12px] opacity-50 py-1">
-                    <I.Check size={12} style={{ color: BLOCKS[t.block]?.accent }}/>
-                    <span className="line-through">{t.title}</span>
-                  </div>
-                ))}
+                {done.map(t => {
+                  const log = findLastLogForTask(t.id);
+                  return (
+                    <div key={t.id} className="flex items-center gap-2 text-[12px] py-1.5 px-1 rounded group">
+                      <I.Check size={12} style={{ color: BLOCKS[t.block]?.accent, opacity: 0.6 }}/>
+                      <span className="flex-1 line-through opacity-50">{t.title}</span>
+                      {log && undoLog && (
+                        <button onClick={() => {
+                                  if (confirm(`Riaprire "${t.title}"?\nVerranno tolti ${log.xp} XP.`)) undoLog(log.id);
+                                }}
+                                className="flex items-center gap-1 px-2 py-1 rounded opacity-60 hover:opacity-100 active:scale-95"
+                                style={{ background: 'rgba(255,255,255,0.04)' }}
+                                title="Riapri / Annulla">
+                          <I.Undo size={11} />
+                          <span className="text-[10px]">riapri</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
