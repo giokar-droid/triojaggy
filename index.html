@@ -1,0 +1,1063 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <title>Scorecard — Mai Zero</title>
+
+  <!-- PWA -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta name="theme-color" content="#0B0B0D" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Scorecard" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,600;1,400;1,600&family=Geist:wght@300;400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+  <!-- Tailwind CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- React + Babel -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    :root { color-scheme: dark; }
+    html, body { background: #0B0B0D; color: #F0EDE6; overscroll-behavior: none; }
+    body { font-family: 'Geist', -apple-system, BlinkMacSystemFont, sans-serif; }
+    .font-display { font-family: 'Fraunces', Georgia, serif; letter-spacing: -0.02em; }
+    .font-mono { font-family: 'Geist Mono', ui-monospace, monospace; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .pb-safe { padding-bottom: calc(env(safe-area-inset-bottom, 0) + 1rem); }
+    .pt-safe { padding-top: env(safe-area-inset-top, 0); }
+    @keyframes slideDown { from { transform: translate(-50%, -20px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
+    @keyframes confetti { 0% { transform: translateY(-10vh) rotate(0); opacity: 1; } 100% { transform: translateY(110vh) rotate(720deg); opacity: 0; } }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+    .fade-in { animation: fadeIn 0.3s ease-out both; }
+    button { -webkit-tap-highlight-color: transparent; }
+    input, button, textarea, select { font: inherit; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel" data-presets="react">
+    const { useState, useEffect, useMemo, useRef, useCallback } = React;
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // CONFIG
+    // ═════════════════════════════════════════════════════════════════════════
+
+    const BLOCKS = {
+      soldi:        { id:'soldi',        name:'SOLDI',        tagline:'pipeline → chiusure',     required:true,  order:1, accent:'#E8594F', accentSoft:'rgba(232,89,79,0.10)',  accentGlow:'rgba(232,89,79,0.35)',
+        suggestions:['1 contatto APR','Follow-up Milizza','Chiusura Antonio','Chiamata prospect','Invia preventivo','Messaggio a cliente caldo'] },
+      critico:      { id:'critico',      name:'CRITICO',      tagline:'tasse · legale · sinistri', required:true, order:2, accent:'#B8454C', accentSoft:'rgba(184,69,76,0.10)',  accentGlow:'rgba(184,69,76,0.35)',
+        suggestions:['10 min tasse','Email FINMA/legale','Update sinistro','Pratica scadenza','Documenti compliance'] },
+      mantenimento: { id:'mantenimento', name:'MANTENIMENTO', tagline:'consulenze · corpo · ordine', required:true, order:3, accent:'#D4A535', accentSoft:'rgba(212,165,53,0.10)', accentGlow:'rgba(212,165,53,0.35)',
+        suggestions:['Camminata 20 min','Consulenza Sergio','Ordine scrivania 5 min','Corsa','Review calendario domani','Hydration check'] },
+      bonus:        { id:'bonus',        name:'BONUS',        tagline:'brand · AI · pianificazione', required:false, order:4, accent:'#5B93C7', accentSoft:'rgba(91,147,199,0.10)', accentGlow:'rgba(91,147,199,0.35)',
+        suggestions:['30 min sito finanza','Script con Amedeo','Post LinkedIn','Setup tool AI','Analisi macro CH/USA','Pianifica settimana'] },
+    };
+    const BLOCK_ORDER = ['soldi','critico','mantenimento','bonus'];
+    const REQUIRED_BLOCKS = BLOCK_ORDER.filter(b => BLOCKS[b].required);
+
+    const XP = { action: 10, earnsX: 15, threeX: 30, streakSave: 25, streakMilestone: 50 };
+
+    const LEVELS = [
+      { name: 'Apprendista',      threshold: 0 },
+      { name: 'Analista',         threshold: 100 },
+      { name: 'Consulente',       threshold: 250 },
+      { name: 'Senior Consulente',threshold: 450 },
+      { name: 'Wealth Planner',   threshold: 700 },
+      { name: 'Team Lead',        threshold: 1000 },
+      { name: 'Team Coach',       threshold: 1400 },
+      { name: 'Maestro',          threshold: 2000 },
+    ];
+
+    const CFG_KEY = 'scorecard:cfg:v1';
+    const CACHE_KEY = 'scorecard:cache:v1';
+    const QUEUE_KEY = 'scorecard:queue:v1';
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // HELPERS
+    // ═════════════════════════════════════════════════════════════════════════
+
+    const dateKey = (d) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+    const todayKey = () => dateKey(new Date());
+
+    const getLevel = (xp) => {
+      let cur = LEVELS[0], nxt = LEVELS[1];
+      for (let i = 0; i < LEVELS.length; i++) {
+        if (xp >= LEVELS[i].threshold) { cur = LEVELS[i]; nxt = LEVELS[i+1] || { name:'Oltre',  threshold: LEVELS[i].threshold + 1000 }; }
+      }
+      const prog = nxt.threshold > cur.threshold ? (xp - cur.threshold) / (nxt.threshold - cur.threshold) : 1;
+      return { current: cur, next: nxt, progress: Math.min(1, prog) };
+    };
+
+    // Normalize raw rows from sheet into app shape
+    const normalizeLog = (l) => ({
+      id: l.id, date: l.date, block: l.block, taskId: l.task_id || null,
+      title: l.title, xp: Number(l.xp_earned) || 0, earnsX: String(l.earns_x) === 'true',
+      timestamp: l.timestamp,
+    });
+    const normalizeTask = (t) => ({
+      id: t.id, block: t.block, title: t.title,
+      priority: Number(t.priority) || 2, status: t.status || 'open',
+      notes: t.notes || '', dueDate: t.due_date || '',
+    });
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // API CLIENT — parla con Apps Script
+    // ═════════════════════════════════════════════════════════════════════════
+
+    async function apiGet(cfg) {
+      const u = `${cfg.url}?token=${encodeURIComponent(cfg.token)}`;
+      const r = await fetch(u, { method: 'GET' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      if (j.error) throw new Error(j.error);
+      return j;
+    }
+    async function apiPost(cfg, action, payload) {
+      // text/plain per evitare preflight CORS con Apps Script
+      const r = await fetch(cfg.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ token: cfg.token, action, payload }),
+        redirect: 'follow',
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      if (j.error) throw new Error(j.error);
+      return j;
+    }
+
+    // Queue per operazioni offline
+    const loadQueue = () => { try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch { return []; } };
+    const saveQueue = (q) => localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+    const enqueue = (op) => { const q = loadQueue(); q.push({ ...op, queued_at: Date.now() }); saveQueue(q); };
+
+    async function flushQueue(cfg, onOk) {
+      const q = loadQueue();
+      if (!q.length) return true;
+      const remaining = [];
+      for (const op of q) {
+        try { await apiPost(cfg, op.action, op.payload); onOk && onOk(op); }
+        catch (e) { remaining.push(op); }
+      }
+      saveQueue(remaining);
+      return remaining.length === 0;
+    }
+
+    // Cache locale dello stato completo
+    const saveCache = (state) => localStorage.setItem(CACHE_KEY, JSON.stringify(state));
+    const loadCache = () => { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); } catch { return null; } };
+
+    const loadCfg = () => { try { return JSON.parse(localStorage.getItem(CFG_KEY) || 'null'); } catch { return null; } };
+    const saveCfg = (c) => localStorage.setItem(CFG_KEY, JSON.stringify(c));
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // ICONS — inline SVG
+    // ═════════════════════════════════════════════════════════════════════════
+    const Icon = ({ d, size=18, stroke=2, fill='none', style }) => (
+      <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill={fill} stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" style={style}>{d}</svg>
+    );
+    const I = {
+      Flame:    (p) => <Icon {...p} d={<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>} />,
+      Check:    (p) => <Icon {...p} d={<polyline points="20 6 9 17 4 12"/>} />,
+      X:        (p) => <Icon {...p} d={<><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></>} />,
+      Plus:     (p) => <Icon {...p} d={<><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></>} />,
+      Chevron:  (p) => <Icon {...p} d={<polyline points="9 18 15 12 9 6"/>} />,
+      Shuffle:  (p) => <Icon {...p} d={<><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></>} />,
+      Undo:     (p) => <Icon {...p} d={<><path d="M3 7v6h6"/><path d="M21 17a9 9 0 00-15-6.7L3 13"/></>} />,
+      Target:   (p) => <Icon {...p} d={<><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></>} />,
+      Trend:    (p) => <Icon {...p} d={<><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></>} />,
+      List:     (p) => <Icon {...p} d={<><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></>} />,
+      Zap:      (p) => <Icon {...p} d={<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>} />,
+      Alert:    (p) => <Icon {...p} d={<><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></>} />,
+      Circle:   (p) => <Icon {...p} d={<circle cx="12" cy="12" r="10"/>} />,
+      Cloud:    (p) => <Icon {...p} d={<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>} />,
+      CloudOff: (p) => <Icon {...p} d={<><path d="M22.61 16.95A5 5 0 0 0 18 10h-1.26a8 8 0 0 0-7.05-6M5 5a8 8 0 0 0 4 15h9a5 5 0 0 0 1.7-.3"/><line x1="1" y1="1" x2="23" y2="23"/></>} />,
+      Refresh:  (p) => <Icon {...p} d={<><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></>} />,
+      Settings: (p) => <Icon {...p} d={<><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></>} />,
+    };
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // APP ROOT
+    // ═════════════════════════════════════════════════════════════════════════
+
+    function App() {
+      const [cfg, setCfg] = useState(loadCfg());
+      const [state, setState] = useState(null);
+      const [view, setView] = useState('today');
+      const [syncStatus, setSyncStatus] = useState('idle'); // idle | syncing | ok | error | offline
+      const [lastSync, setLastSync] = useState(null);
+      const [toast, setToast] = useState(null);
+      const [celebrate, setCelebrate] = useState(false);
+      const [addModal, setAddModal] = useState(null);
+      const [pickForMe, setPickForMe] = useState(null);
+      const [showSettings, setShowSettings] = useState(false);
+
+      // Carica stato iniziale
+      useEffect(() => {
+        if (!cfg) return;
+        const cached = loadCache();
+        if (cached) setState(cached);
+        refreshFromServer();
+      }, [cfg]);
+
+      // Periodic sync every 60s
+      useEffect(() => {
+        if (!cfg) return;
+        const iv = setInterval(() => refreshFromServer(true), 60000);
+        return () => clearInterval(iv);
+      }, [cfg]);
+
+      // Online/offline detection
+      useEffect(() => {
+        const on = () => { refreshFromServer(); };
+        const off = () => setSyncStatus('offline');
+        window.addEventListener('online', on);
+        window.addEventListener('offline', off);
+        if (!navigator.onLine) setSyncStatus('offline');
+        return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+      }, [cfg]);
+
+      async function refreshFromServer(quiet = false) {
+        if (!cfg || !navigator.onLine) { setSyncStatus('offline'); return; }
+        if (!quiet) setSyncStatus('syncing');
+        try {
+          await flushQueue(cfg);
+          const raw = await apiGet(cfg);
+          const newState = {
+            tasks: (raw.tasks || []).map(normalizeTask),
+            logs:  (raw.logs  || []).map(normalizeLog),
+            totalXp: Number(raw.settings?.total_xp) || 0,
+            streak: Number(raw.settings?.streak) || 0,
+            lastActiveDate: raw.settings?.last_active_date || null,
+          };
+          setState(newState);
+          saveCache(newState);
+          setSyncStatus('ok');
+          setLastSync(new Date());
+          setTimeout(() => setSyncStatus('idle'), 1500);
+        } catch (e) {
+          console.warn('sync fail', e);
+          setSyncStatus('error');
+          setTimeout(() => setSyncStatus('idle'), 3000);
+        }
+      }
+
+      // Computed
+      const today = todayKey();
+      const todayLogs = useMemo(() => (state?.logs || []).filter(l => l.date === today), [state, today]);
+      const xEarnedToday = useMemo(() => {
+        const s = new Set(todayLogs.map(l => l.block));
+        return BLOCK_ORDER.filter(b => s.has(b));
+      }, [todayLogs]);
+      const requiredXToday = xEarnedToday.filter(b => BLOCKS[b].required).length;
+      const dayStatus = requiredXToday >= 3 ? 'won' : requiredXToday === 2 ? 'ok' : requiredXToday === 1 ? 'min' : 'zero';
+      const hour = new Date().getHours();
+      const isLate = hour >= 18 && requiredXToday === 0;
+
+      const levelInfo = getLevel(state?.totalXp || 0);
+
+      // ───── Actions (optimistic + queued) ─────
+
+      const pushToast = (t) => { setToast(t); setTimeout(() => setToast(null), 2200); };
+
+      const logAction = (block, title, taskId = null) => {
+        if (!state) return;
+        const now = new Date();
+        const earnsX = !todayLogs.some(l => l.block === block);
+        let xp = XP.action;
+        if (earnsX) xp += XP.earnsX;
+        const newReq = new Set(todayLogs.filter(l => BLOCKS[l.block]?.required).map(l => l.block));
+        if (BLOCKS[block].required) newReq.add(block);
+        const hitsThree = newReq.size === 3 && requiredXToday < 3;
+        if (hitsThree) xp += XP.threeX;
+        if (isLate && requiredXToday === 0 && BLOCKS[block].required) xp += XP.streakSave;
+
+        const tmpId = 'l-tmp-' + Date.now();
+        const newLog = { id: tmpId, date: today, block, taskId, title, xp, earnsX, timestamp: now.toISOString() };
+
+        // streak
+        let newStreak = state.streak;
+        if (state.lastActiveDate !== today) {
+          const y = new Date(); y.setDate(y.getDate() - 1);
+          const yKey = dateKey(y);
+          if (state.lastActiveDate === yKey) newStreak = state.streak + 1;
+          else newStreak = 1;
+        }
+
+        const newState = {
+          ...state,
+          logs: [...state.logs, newLog],
+          tasks: taskId ? state.tasks.map(t => t.id === taskId ? { ...t, status: 'done' } : t) : state.tasks,
+          totalXp: state.totalXp + xp,
+          streak: newStreak,
+          lastActiveDate: today,
+        };
+        setState(newState); saveCache(newState);
+
+        // queue sync
+        const payload = { date: today, block, task_id: taskId, title, xp_earned: xp, earns_x: earnsX, new_streak: newStreak };
+        if (cfg && navigator.onLine) {
+          setSyncStatus('syncing');
+          apiPost(cfg, 'log_action', payload)
+            .then(() => { setSyncStatus('ok'); setTimeout(() => setSyncStatus('idle'), 1500); })
+            .catch(() => { enqueue({ action: 'log_action', payload }); setSyncStatus('error'); setTimeout(() => setSyncStatus('idle'), 2000); });
+        } else {
+          enqueue({ action: 'log_action', payload });
+        }
+
+        // UX feedback
+        if (hitsThree) { setCelebrate(true); setTimeout(() => setCelebrate(false), 2500); pushToast({ type: 'win', text: `🏆 GIORNATA VINTA · +${xp} XP` }); }
+        else if (earnsX) pushToast({ type: 'x', text: `✓ X ${BLOCKS[block].name} · +${xp} XP` });
+        else pushToast({ type: 'ok', text: `+${xp} XP` });
+
+        // trigger haptic on iOS
+        if (navigator.vibrate) navigator.vibrate(earnsX ? [10, 40, 10] : 10);
+      };
+
+      const addTask = (block, title, priority) => {
+        const tmpId = 't-tmp-' + Date.now();
+        const newTask = { id: tmpId, block, title, priority, status: 'open', notes: '', dueDate: '' };
+        const ns = { ...state, tasks: [...state.tasks, newTask] };
+        setState(ns); saveCache(ns);
+        const payload = { id: tmpId, block, title, priority, notes: '' };
+        if (cfg && navigator.onLine) apiPost(cfg, 'add_task', payload).catch(() => enqueue({ action: 'add_task', payload }));
+        else enqueue({ action: 'add_task', payload });
+      };
+
+      const deleteTask = (id) => {
+        const ns = { ...state, tasks: state.tasks.filter(t => t.id !== id) };
+        setState(ns); saveCache(ns);
+        if (cfg && navigator.onLine) apiPost(cfg, 'delete_task', { id }).catch(() => enqueue({ action: 'delete_task', payload: { id } }));
+        else enqueue({ action: 'delete_task', payload: { id } });
+      };
+
+      const undoLast = () => {
+        if (!state?.logs.length) return;
+        const last = state.logs[state.logs.length - 1];
+        const ns = {
+          ...state,
+          logs: state.logs.slice(0, -1),
+          totalXp: Math.max(0, state.totalXp - last.xp),
+          tasks: last.taskId ? state.tasks.map(t => t.id === last.taskId ? { ...t, status: 'open' } : t) : state.tasks,
+        };
+        setState(ns); saveCache(ns);
+        pushToast({ type: 'ok', text: `Annullato · −${last.xp} XP` });
+        const payload = { log_id: last.id, task_id: last.taskId, xp_to_remove: last.xp };
+        if (cfg && navigator.onLine) apiPost(cfg, 'undo_log', payload).catch(() => enqueue({ action: 'undo_log', payload }));
+        else enqueue({ action: 'undo_log', payload });
+      };
+
+      const pickNext = () => {
+        const empty = REQUIRED_BLOCKS.find(b => !xEarnedToday.includes(b));
+        const target = empty || 'bonus';
+        const open = (state?.tasks || []).filter(t => t.block === target && t.status === 'open').sort((a,b) => a.priority - b.priority);
+        if (open.length) setPickForMe({ source: 'task', taskId: open[0].id, title: open[0].title, block: target });
+        else {
+          const idx = Math.floor(Math.random() * BLOCKS[target].suggestions.length);
+          setPickForMe({ source: 'suggestion', title: BLOCKS[target].suggestions[idx], block: target });
+        }
+      };
+
+      // ───── Render ─────
+
+      if (!cfg) return <SetupScreen onSave={(c) => { saveCfg(c); setCfg(c); }} />;
+      if (!state) return <LoadingSplash onReset={() => { localStorage.removeItem(CFG_KEY); setCfg(null); }} />;
+
+      return (
+        <div className="min-h-screen relative overflow-x-hidden pt-safe">
+          {/* Ambient glow */}
+          <div className="pointer-events-none fixed -top-40 -right-40 w-[500px] h-[500px] rounded-full blur-[120px] opacity-20 z-0"
+               style={{ background: dayStatus === 'won' ? '#D4A535' : '#E8594F' }} />
+          <div className="pointer-events-none fixed inset-0 opacity-[0.03] z-[1]"
+               style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='0.9' /%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' /%3E%3C/svg%3E")` }} />
+
+          <div className="relative z-10 max-w-2xl mx-auto px-5 pt-4 pb-32">
+            <Header state={state} levelInfo={levelInfo} syncStatus={syncStatus}
+                    onSettings={() => setShowSettings(true)}
+                    onRefresh={() => refreshFromServer()} />
+
+            {view === 'today' && (
+              <TodayView state={state} todayLogs={todayLogs} xEarnedToday={xEarnedToday}
+                         requiredXToday={requiredXToday} dayStatus={dayStatus} isLate={isLate}
+                         pickForMe={pickForMe} setPickForMe={setPickForMe} pickNext={pickNext}
+                         logAction={logAction} setAddModal={setAddModal} undoLast={undoLast} />
+            )}
+            {view === 'tasks' && (
+              <TasksView state={state} logAction={logAction} deleteTask={deleteTask} setAddModal={setAddModal} />
+            )}
+            {view === 'week' && <WeekView state={state} />}
+          </div>
+
+          <TabBar view={view} setView={setView} />
+
+          {addModal && <AddTaskModal block={addModal.block} onAdd={(t,p) => { addTask(addModal.block, t, p); setAddModal(null); }} onClose={() => setAddModal(null)} />}
+          {toast && <Toast toast={toast} />}
+          {celebrate && <Confetti />}
+          {showSettings && <SettingsSheet cfg={cfg} onSave={(c) => { saveCfg(c); setCfg(c); setShowSettings(false); refreshFromServer(); }}
+                                           onReset={() => { if (confirm('Disconnetti dal Sheet? La cache locale resta, la sync si ferma.')) { localStorage.removeItem(CFG_KEY); setCfg(null); setShowSettings(false); } }}
+                                           onClose={() => setShowSettings(false)}
+                                           lastSync={lastSync} syncStatus={syncStatus} />}
+        </div>
+      );
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // HEADER
+    // ═════════════════════════════════════════════════════════════════════════
+    function Header({ state, levelInfo, syncStatus, onSettings, onRefresh }) {
+      const now = new Date();
+      const day = now.toLocaleDateString('it-IT', { weekday: 'long' });
+      const date = now.toLocaleDateString('it-IT', { day: 'numeric', month: 'long' });
+      return (
+        <div className="mb-6">
+          <div className="flex items-start justify-between mb-4">
+            <div>
+              <div className="text-[10px] uppercase tracking-[0.2em] opacity-50 font-mono">{date}</div>
+              <h1 className="font-display text-[32px] leading-[1.05] mt-1">
+                <span className="opacity-60 italic">buongiorno,</span><br/>
+                <span className="italic">{day}</span>
+              </h1>
+            </div>
+            <div className="flex items-center gap-2">
+              <SyncBadge status={syncStatus} onClick={onRefresh} />
+              <div className="flex items-center gap-1 px-2.5 py-1.5 rounded-full border"
+                   style={{ borderColor: state.streak > 0 ? 'rgba(232,89,79,0.4)' : 'rgba(255,255,255,0.1)',
+                            background: state.streak > 0 ? 'rgba(232,89,79,0.08)' : 'transparent' }}>
+                <I.Flame size={13} style={{ color: state.streak > 0 ? '#E8594F' : '#555' }} />
+                <span className="font-mono text-sm tabular-nums">{state.streak}</span>
+              </div>
+              <button onClick={onSettings} className="opacity-50 hover:opacity-100 p-1.5"><I.Settings size={15} /></button>
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-baseline justify-between mb-1.5">
+              <div className="text-[11px] uppercase tracking-[0.15em] opacity-60">{levelInfo.current.name}</div>
+              <div className="font-mono text-[11px] opacity-50 tabular-nums">{state.totalXp} / {levelInfo.next.threshold} XP</div>
+            </div>
+            <div className="h-[3px] rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.08)' }}>
+              <div className="h-full rounded-full transition-all duration-700"
+                   style={{ width: `${levelInfo.progress*100}%`, background: 'linear-gradient(90deg, #D4A535 0%, #E8B84F 100%)' }} />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function SyncBadge({ status, onClick }) {
+      const color = status === 'ok' ? '#8FB562' : status === 'error' ? '#E8594F' : status === 'offline' ? '#888' : status === 'syncing' ? '#D4A535' : 'rgba(255,255,255,0.4)';
+      const label = status === 'offline' ? 'offline' : status === 'error' ? 'errore' : status === 'syncing' ? 'sync…' : status === 'ok' ? 'sync' : null;
+      const Icon = status === 'offline' ? I.CloudOff : status === 'syncing' ? I.Refresh : I.Cloud;
+      return (
+        <button onClick={onClick} className="flex items-center gap-1 px-2 py-1.5 rounded-full opacity-60 hover:opacity-100" title="Sincronizza ora">
+          <Icon size={13} style={{ color }} />
+          {label && <span className="text-[10px] font-mono" style={{ color }}>{label}</span>}
+        </button>
+      );
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // TODAY VIEW
+    // ═════════════════════════════════════════════════════════════════════════
+
+    function TodayView({ state, todayLogs, xEarnedToday, requiredXToday, dayStatus, isLate, pickForMe, setPickForMe, pickNext, logAction, setAddModal, undoLast }) {
+      const statusLabel = dayStatus === 'won' ? 'GIORNATA VINTA' : dayStatus === 'ok' ? 'GIORNATA OK' : dayStatus === 'min' ? 'MINIMA' : 'AZZERATA';
+      const statusColor = dayStatus === 'won' ? '#D4A535' : dayStatus === 'ok' ? '#8FB562' : dayStatus === 'min' ? '#D4A535' : '#E8594F';
+
+      return (
+        <div>
+          <div className="mb-6 p-5 rounded-2xl border relative overflow-hidden fade-in"
+               style={{ borderColor: 'rgba(255,255,255,0.08)', background: 'linear-gradient(180deg, rgba(255,255,255,0.03) 0%, rgba(255,255,255,0) 100%)' }}>
+            <div className="flex items-baseline justify-between">
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.2em] opacity-50 font-mono mb-1">oggi</div>
+                <div className="flex items-baseline gap-2">
+                  <span className="font-display text-[72px] leading-none tabular-nums italic">{requiredXToday}</span>
+                  <span className="font-display text-[32px] opacity-40 italic">/ 3 X</span>
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-[10px] uppercase tracking-[0.2em] font-mono mb-1" style={{ color: statusColor }}>{statusLabel}</div>
+                <div className="flex gap-1.5 justify-end">
+                  {REQUIRED_BLOCKS.map(b => <Stamp key={b} earned={xEarnedToday.includes(b)} accent={BLOCKS[b].accent} />)}
+                </div>
+              </div>
+            </div>
+
+            {isLate && requiredXToday === 0 && (
+              <div className="mt-4 p-3 rounded-lg flex items-center gap-2" style={{ background: 'rgba(232,89,79,0.12)', border: '1px solid rgba(232,89,79,0.3)' }}>
+                <I.Alert size={16} style={{ color: '#E8594F' }} />
+                <div className="text-[13px] leading-snug">
+                  <span className="font-semibold">Mai zero.</span> <span className="opacity-70">1 azione ora = +{XP.action + XP.earnsX + XP.streakSave} XP (streak save)</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="mb-6 fade-in">
+            {!pickForMe ? (
+              <button onClick={pickNext} className="w-full p-4 rounded-xl border border-dashed flex items-center justify-between group transition-all active:scale-[0.99]"
+                      style={{ borderColor: 'rgba(212,165,53,0.35)', background: 'rgba(212,165,53,0.05)' }}>
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-full flex items-center justify-center" style={{ background: 'rgba(212,165,53,0.15)' }}>
+                    <I.Shuffle size={16} style={{ color: '#D4A535' }} />
+                  </div>
+                  <div className="text-left">
+                    <div className="text-sm font-medium">Scegli per me</div>
+                    <div className="text-[11px] opacity-50">1 azione. Zero pensieri.</div>
+                  </div>
+                </div>
+                <I.Chevron size={18} style={{ opacity: 0.4 }} />
+              </button>
+            ) : <PickedCard picked={pickForMe}
+                  onDo={() => { logAction(pickForMe.block, pickForMe.title, pickForMe.taskId); setPickForMe(null); }}
+                  onDismiss={() => setPickForMe(null)}
+                  onShuffle={pickNext} />
+            }
+          </div>
+
+          <div className="space-y-3">
+            {BLOCK_ORDER.map(bid => (
+              <BlockCard key={bid} block={BLOCKS[bid]}
+                earned={xEarnedToday.includes(bid)}
+                todayLogs={todayLogs.filter(l => l.block === bid)}
+                openTasks={state.tasks.filter(t => t.block === bid && t.status === 'open')}
+                onLog={(title, taskId) => logAction(bid, title, taskId)}
+                onAdd={() => setAddModal({ block: bid })} />
+            ))}
+          </div>
+
+          {state.logs.length > 0 && (
+            <button onClick={undoLast} className="mt-6 mx-auto flex items-center gap-1.5 text-[11px] opacity-40 hover:opacity-70">
+              <I.Undo size={12} /> annulla ultima azione
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    function Stamp({ earned, accent }) {
+      return (
+        <div className="w-8 h-8 rounded-md flex items-center justify-center transition-all"
+             style={{ background: earned ? accent : 'rgba(255,255,255,0.04)',
+                      border: earned ? `1px solid ${accent}` : '1px solid rgba(255,255,255,0.08)',
+                      boxShadow: earned ? `0 0 16px ${accent}60` : 'none',
+                      transform: earned ? 'rotate(-4deg)' : 'none' }}>
+          {earned ? <I.Check size={16} stroke={3} style={{ color: '#0B0B0D' }} /> : <div className="w-1 h-1 rounded-full" style={{ background: 'rgba(255,255,255,0.2)' }} />}
+        </div>
+      );
+    }
+
+    function PickedCard({ picked, onDo, onDismiss, onShuffle }) {
+      const b = BLOCKS[picked.block];
+      return (
+        <div className="p-4 rounded-xl border relative overflow-hidden fade-in"
+             style={{ borderColor: b.accentGlow, background: `linear-gradient(135deg, ${b.accentSoft} 0%, rgba(255,255,255,0.02) 100%)`, boxShadow: `0 0 40px ${b.accentGlow}` }}>
+          <div className="flex items-start justify-between mb-3">
+            <div>
+              <div className="text-[10px] uppercase tracking-[0.2em] font-mono" style={{ color: b.accent }}>→ {b.name}</div>
+              <div className="font-display text-[22px] leading-tight mt-1 italic">{picked.title}</div>
+            </div>
+            <button onClick={onDismiss} className="opacity-40 hover:opacity-80 p-1"><I.X size={16} /></button>
+          </div>
+          <div className="flex gap-2">
+            <button onClick={onDo} className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-medium text-sm active:scale-[0.98]"
+                    style={{ background: b.accent, color: '#0B0B0D' }}>
+              <I.Zap size={15} /> Fatto
+            </button>
+            <button onClick={onShuffle} className="px-4 py-3 rounded-lg border text-sm opacity-70"
+                    style={{ borderColor: 'rgba(255,255,255,0.1)' }}><I.Shuffle size={15} /></button>
+          </div>
+        </div>
+      );
+    }
+
+    function BlockCard({ block, earned, todayLogs, openTasks, onLog, onAdd }) {
+      const [exp, setExp] = useState(false);
+      const top = openTasks.sort((a,b) => a.priority - b.priority).slice(0, exp ? 99 : 2);
+      const sug = block.suggestions.slice(0, 3);
+      return (
+        <div className="rounded-xl border overflow-hidden transition-all"
+             style={{ borderColor: earned ? block.accentGlow : 'rgba(255,255,255,0.06)',
+                      background: earned ? block.accentSoft : 'rgba(255,255,255,0.015)' }}>
+          <div className="p-4">
+            <div className="flex items-start justify-between mb-3">
+              <div className="flex items-center gap-3">
+                <div className="w-1 h-10 rounded-full" style={{ background: block.accent, opacity: earned ? 1 : 0.5 }}/>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <div className="text-[11px] uppercase tracking-[0.2em] font-mono font-semibold" style={{ color: block.accent }}>{block.name}</div>
+                    {!block.required && <span className="text-[9px] uppercase tracking-wider opacity-40 border px-1.5 py-0.5 rounded" style={{ borderColor: 'rgba(255,255,255,0.15)' }}>opz</span>}
+                  </div>
+                  <div className="text-[12px] opacity-50 mt-0.5">{block.tagline}</div>
+                </div>
+              </div>
+              {earned ? (
+                <div className="flex items-center gap-1 px-2 py-1 rounded-full" style={{ background: block.accent }}>
+                  <I.Check size={11} stroke={3} style={{ color: '#0B0B0D' }}/>
+                  <span className="text-[10px] font-bold tracking-wider" style={{ color: '#0B0B0D' }}>X</span>
+                </div>
+              ) : (<div className="text-[10px] opacity-40 font-mono">— X</div>)}
+            </div>
+
+            {todayLogs.length > 0 && (
+              <div className="mb-3 flex flex-wrap gap-1.5">
+                {todayLogs.map(l => (
+                  <div key={l.id} className="text-[11px] px-2 py-1 rounded-md flex items-center gap-1" style={{ background: 'rgba(255,255,255,0.04)' }}>
+                    <I.Check size={10} style={{ color: block.accent }}/>
+                    <span className="opacity-70">{l.title}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              {top.map(t => <QuickRow key={t.id} title={t.title} priority={t.priority} accent={block.accent} onClick={() => onLog(t.title, t.id)} />)}
+              {!exp && openTasks.length > 2 && (
+                <button onClick={() => setExp(true)} className="text-[11px] opacity-50 px-2 py-1">+ {openTasks.length - 2} altre</button>
+              )}
+              {exp && (<>
+                <div className="text-[10px] uppercase tracking-wider opacity-40 mt-2 px-2">suggerimenti</div>
+                {sug.map((s, i) => <QuickRow key={i} title={s} suggestion accent={block.accent} onClick={() => onLog(s)} />)}
+              </>)}
+            </div>
+
+            <div className="flex items-center gap-2 mt-3">
+              <button onClick={onAdd} className="text-[11px] opacity-50 hover:opacity-80 flex items-center gap-1 px-2 py-1">
+                <I.Plus size={11}/> aggiungi
+              </button>
+              {(openTasks.length > 2 || block.suggestions.length > 0) && (
+                <button onClick={() => setExp(!exp)} className="text-[11px] opacity-50 px-2 py-1 ml-auto">{exp ? 'comprimi' : 'espandi'}</button>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function QuickRow({ title, priority, suggestion, accent, onClick }) {
+      const pDot = priority === 1 ? accent : priority === 2 ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.2)';
+      return (
+        <button onClick={onClick} className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-white/5 transition-colors text-left active:scale-[0.99]">
+          <I.Circle size={16} style={{ opacity: 0.4, color: suggestion ? 'rgba(255,255,255,0.4)' : accent }}/>
+          <span className="flex-1 text-[13px]" style={{ opacity: suggestion ? 0.6 : 0.9, fontStyle: suggestion ? 'italic' : 'normal' }}>{title}</span>
+          {!suggestion && priority && <div className="w-1.5 h-1.5 rounded-full" style={{ background: pDot }}/>}
+        </button>
+      );
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // TASKS VIEW
+    // ═════════════════════════════════════════════════════════════════════════
+    function TasksView({ state, logAction, deleteTask, setAddModal }) {
+      const [filter, setFilter] = useState('all');
+      const filtered = filter === 'all' ? state.tasks : state.tasks.filter(t => t.block === filter);
+      const open = filtered.filter(t => t.status === 'open').sort((a,b) => a.priority - b.priority);
+      const done = filtered.filter(t => t.status === 'done').slice(-10).reverse();
+
+      return (
+        <div>
+          <div className="flex items-baseline justify-between mb-5">
+            <h2 className="font-display text-[28px] italic">pipeline</h2>
+            <div className="text-[11px] opacity-50 font-mono">{open.length} aperte</div>
+          </div>
+
+          <div className="flex gap-1.5 mb-4 overflow-x-auto no-scrollbar">
+            <Pill active={filter==='all'} onClick={() => setFilter('all')} label="Tutte" />
+            {BLOCK_ORDER.map(b => <Pill key={b} active={filter===b} onClick={() => setFilter(b)} label={BLOCKS[b].name} accent={BLOCKS[b].accent} />)}
+          </div>
+
+          <div className="space-y-2">
+            {open.map(t => <TaskRow key={t.id} task={t} onDone={() => logAction(t.block, t.title, t.id)} onDelete={() => deleteTask(t.id)} />)}
+            {open.length === 0 && <div className="text-center py-8 opacity-40 text-sm">Nessuna task aperta in questo blocco.</div>}
+          </div>
+
+          <button onClick={() => setAddModal({ block: filter === 'all' ? 'soldi' : filter })}
+                  className="mt-4 w-full p-3 rounded-xl border border-dashed flex items-center justify-center gap-2 opacity-60 hover:opacity-100"
+                  style={{ borderColor: 'rgba(255,255,255,0.15)' }}>
+            <I.Plus size={15}/> <span className="text-sm">Nuova task</span>
+          </button>
+
+          {done.length > 0 && (
+            <div className="mt-8">
+              <div className="text-[10px] uppercase tracking-[0.2em] opacity-40 mb-2 font-mono">chiuse di recente</div>
+              <div className="space-y-1">
+                {done.map(t => (
+                  <div key={t.id} className="flex items-center gap-2 text-[12px] opacity-50 py-1">
+                    <I.Check size={12} style={{ color: BLOCKS[t.block]?.accent }}/>
+                    <span className="line-through">{t.title}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function Pill({ active, onClick, label, accent }) {
+      return (
+        <button onClick={onClick} className="px-3 py-1.5 rounded-full text-[11px] whitespace-nowrap uppercase tracking-wider font-mono transition-all"
+                style={{ background: active ? (accent || '#F0EDE6') : 'rgba(255,255,255,0.04)',
+                         color: active ? '#0B0B0D' : 'rgba(240,237,230,0.7)',
+                         border: active ? 'none' : '1px solid rgba(255,255,255,0.08)' }}>{label}</button>
+      );
+    }
+
+    function TaskRow({ task, onDone, onDelete }) {
+      const b = BLOCKS[task.block];
+      if (!b) return null;
+      return (
+        <div className="flex items-center gap-3 p-3 rounded-lg border group" style={{ borderColor: 'rgba(255,255,255,0.06)', background: 'rgba(255,255,255,0.015)' }}>
+          <button onClick={onDone} className="w-6 h-6 rounded-full border-2 flex items-center justify-center active:scale-110"
+                  style={{ borderColor: b.accent }}>
+            <div className="w-2 h-2 rounded-full" style={{ background: b.accent, opacity: 0.5 }}/>
+          </button>
+          <div className="flex-1 min-w-0">
+            <div className="text-[14px] truncate">{task.title}</div>
+            <div className="flex items-center gap-2 mt-0.5">
+              <span className="text-[10px] uppercase tracking-wider font-mono" style={{ color: b.accent, opacity: 0.8 }}>{b.name}</span>
+              {task.notes && <span className="text-[11px] opacity-50 truncate">· {task.notes}</span>}
+            </div>
+          </div>
+          <button onClick={onDelete} className="opacity-30 hover:opacity-100 p-1"><I.X size={14}/></button>
+        </div>
+      );
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // WEEK VIEW
+    // ═════════════════════════════════════════════════════════════════════════
+    function WeekView({ state }) {
+      const days = useMemo(() => {
+        const out = [];
+        for (let i = 27; i >= 0; i--) {
+          const d = new Date(); d.setDate(d.getDate() - i);
+          const k = dateKey(d);
+          const logs = state.logs.filter(l => l.date === k);
+          const req = new Set(logs.filter(l => BLOCKS[l.block]?.required).map(l => l.block)).size;
+          out.push({ date: d, key: k, requiredX: req, logs, xp: logs.reduce((s,l) => s + l.xp, 0) });
+        }
+        return out;
+      }, [state]);
+      const last7 = days.slice(-7);
+      const won = last7.filter(d => d.requiredX >= 3).length;
+      const zero = last7.filter(d => d.requiredX === 0).length;
+      const wXp = last7.reduce((s,d) => s + d.xp, 0);
+
+      return (
+        <div>
+          <h2 className="font-display text-[28px] italic mb-5">la settimana</h2>
+          <div className="grid grid-cols-3 gap-2 mb-6">
+            <Stat label="Vinte" value={won} suffix="/7" color="#D4A535"/>
+            <Stat label="Zero" value={zero} suffix="/7" color={zero > 0 ? '#E8594F' : '#8FB562'}/>
+            <Stat label="XP 7gg" value={wXp} suffix="" color="#5B93C7"/>
+          </div>
+          <div className="p-4 rounded-xl border" style={{ borderColor: 'rgba(255,255,255,0.06)', background: 'rgba(255,255,255,0.015)' }}>
+            <div className="text-[10px] uppercase tracking-[0.2em] opacity-50 font-mono mb-3">ultimi 28 giorni</div>
+            <div className="grid grid-cols-7 gap-1.5">
+              {days.map(d => <HeatCell key={d.key} day={d} />)}
+            </div>
+            <div className="flex items-center gap-3 mt-4 text-[10px] opacity-50 font-mono">
+              <Legend c="rgba(255,255,255,0.05)" label="0"/>
+              <Legend c="rgba(212,165,53,0.3)" label="1"/>
+              <Legend c="rgba(212,165,53,0.6)" label="2"/>
+              <Legend c="#D4A535" label="3"/>
+            </div>
+          </div>
+          <div className="mt-6 p-4 rounded-xl border" style={{ borderColor: 'rgba(255,255,255,0.06)', background: 'rgba(255,255,255,0.015)' }}>
+            <div className="text-[10px] uppercase tracking-[0.2em] opacity-50 font-mono mb-3">per blocco (7gg)</div>
+            {BLOCK_ORDER.map(bid => {
+              const count = last7.reduce((s,d) => s + d.logs.filter(l => l.block === bid).length, 0);
+              const max = Math.max(1, ...BLOCK_ORDER.map(b => last7.reduce((s,d) => s + d.logs.filter(l => l.block === b).length, 0)));
+              return (
+                <div key={bid} className="flex items-center gap-3 py-1.5">
+                  <div className="text-[11px] uppercase tracking-wider font-mono w-28" style={{ color: BLOCKS[bid].accent }}>{BLOCKS[bid].name}</div>
+                  <div className="flex-1 h-1.5 rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.04)' }}>
+                    <div className="h-full rounded-full transition-all" style={{ width: `${(count/max)*100}%`, background: BLOCKS[bid].accent }}/>
+                  </div>
+                  <div className="text-[11px] font-mono opacity-60 tabular-nums w-6 text-right">{count}</div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    function Stat({ label, value, suffix, color }) {
+      return (
+        <div className="p-3 rounded-xl border" style={{ borderColor: 'rgba(255,255,255,0.06)', background: 'rgba(255,255,255,0.015)' }}>
+          <div className="text-[9px] uppercase tracking-[0.15em] opacity-50 font-mono">{label}</div>
+          <div className="flex items-baseline gap-1 mt-1">
+            <span className="font-display text-[28px] leading-none tabular-nums italic" style={{ color }}>{value}</span>
+            <span className="text-[13px] opacity-40 font-mono">{suffix}</span>
+          </div>
+        </div>
+      );
+    }
+    function HeatCell({ day }) {
+      const bg = day.requiredX === 0 ? 'rgba(255,255,255,0.04)' : day.requiredX === 1 ? 'rgba(212,165,53,0.3)' : day.requiredX === 2 ? 'rgba(212,165,53,0.6)' : '#D4A535';
+      const isToday = day.key === todayKey();
+      return <div className="aspect-square rounded-md" style={{ background: bg, border: isToday ? '1px solid rgba(240,237,230,0.6)' : '1px solid transparent' }} title={`${day.key}: ${day.requiredX}X · ${day.xp} XP`}/>;
+    }
+    function Legend({ c, label }) {
+      return <div className="flex items-center gap-1"><div className="w-2 h-2 rounded-sm" style={{ background: c }}/><span>{label}</span></div>;
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // TAB BAR
+    // ═════════════════════════════════════════════════════════════════════════
+    function TabBar({ view, setView }) {
+      const tabs = [
+        { id: 'today', label: 'Oggi', icon: I.Target },
+        { id: 'tasks', label: 'Pipeline', icon: I.List },
+        { id: 'week', label: 'Settimana', icon: I.Trend },
+      ];
+      return (
+        <div className="fixed bottom-0 inset-x-0 z-30 pb-safe">
+          <div className="max-w-2xl mx-auto px-5">
+            <div className="flex items-center justify-around p-1.5 rounded-2xl border backdrop-blur-xl"
+                 style={{ borderColor: 'rgba(255,255,255,0.08)', background: 'rgba(11,11,13,0.85)' }}>
+              {tabs.map(t => {
+                const active = view === t.id;
+                const Ico = t.icon;
+                return (
+                  <button key={t.id} onClick={() => setView(t.id)}
+                          className="flex-1 flex flex-col items-center gap-0.5 py-2 rounded-xl"
+                          style={{ background: active ? 'rgba(255,255,255,0.06)' : 'transparent' }}>
+                    <Ico size={17} style={{ opacity: active ? 1 : 0.5 }} />
+                    <span className="text-[10px] uppercase tracking-wider font-mono" style={{ opacity: active ? 0.9 : 0.5 }}>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // ADD TASK MODAL
+    // ═════════════════════════════════════════════════════════════════════════
+    function AddTaskModal({ block, onAdd, onClose }) {
+      const [title, setTitle] = useState('');
+      const [priority, setPriority] = useState(2);
+      const [selectedBlock, setSelectedBlock] = useState(block);
+      const ref = useRef(null);
+      useEffect(() => { ref.current?.focus(); }, []);
+      const b = BLOCKS[selectedBlock];
+      const submit = () => { if (title.trim()) onAdd(title.trim(), priority); };
+      return (
+        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-5" style={{ background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(8px)' }} onClick={onClose}>
+          <div onClick={e => e.stopPropagation()} className="w-full max-w-lg rounded-t-3xl sm:rounded-2xl border p-5 pb-safe" style={{ background: '#141416', borderColor: 'rgba(255,255,255,0.08)' }}>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-display text-[22px] italic">Nuova task</h3>
+              <button onClick={onClose} className="opacity-60 p-1"><I.X size={18}/></button>
+            </div>
+            <input ref={ref} value={title} onChange={e => setTitle(e.target.value)} onKeyDown={e => e.key === 'Enter' && submit()}
+                   placeholder="Cosa devi fare?"
+                   className="w-full bg-transparent text-[17px] py-3 outline-none border-b mb-4"
+                   style={{ borderColor: b.accent, caretColor: b.accent, color: '#F0EDE6' }} />
+            <div className="mb-4">
+              <div className="text-[10px] uppercase tracking-[0.15em] opacity-50 font-mono mb-2">blocco</div>
+              <div className="flex flex-wrap gap-1.5">
+                {BLOCK_ORDER.map(bid => (
+                  <button key={bid} onClick={() => setSelectedBlock(bid)}
+                          className="px-3 py-1.5 rounded-full text-[11px] uppercase tracking-wider font-mono"
+                          style={{ background: selectedBlock === bid ? BLOCKS[bid].accent : 'rgba(255,255,255,0.04)',
+                                   color: selectedBlock === bid ? '#0B0B0D' : 'rgba(240,237,230,0.7)',
+                                   border: selectedBlock === bid ? 'none' : '1px solid rgba(255,255,255,0.08)' }}>{BLOCKS[bid].name}</button>
+                ))}
+              </div>
+            </div>
+            <div className="mb-5">
+              <div className="text-[10px] uppercase tracking-[0.15em] opacity-50 font-mono mb-2">priorità</div>
+              <div className="flex gap-1.5">
+                {[1,2,3].map(p => (
+                  <button key={p} onClick={() => setPriority(p)} className="flex-1 py-2 rounded-lg text-[12px] uppercase tracking-wider font-mono"
+                          style={{ background: priority === p ? 'rgba(255,255,255,0.08)' : 'transparent',
+                                   border: priority === p ? `1px solid ${b.accent}` : '1px solid rgba(255,255,255,0.08)',
+                                   color: priority === p ? b.accent : 'rgba(240,237,230,0.6)' }}>P{p}</button>
+                ))}
+              </div>
+            </div>
+            <button onClick={submit} disabled={!title.trim()} className="w-full py-3 rounded-lg font-medium text-sm disabled:opacity-30"
+                    style={{ background: b.accent, color: '#0B0B0D' }}>Aggiungi</button>
+          </div>
+        </div>
+      );
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // SETTINGS / SETUP
+    // ═════════════════════════════════════════════════════════════════════════
+    function SetupScreen({ onSave }) {
+      const [url, setUrl] = useState('');
+      const [token, setToken] = useState('');
+      const [err, setErr] = useState(null);
+      const [testing, setTesting] = useState(false);
+
+      const test = async () => {
+        setErr(null); setTesting(true);
+        try {
+          await apiGet({ url: url.trim(), token: token.trim() });
+          onSave({ url: url.trim(), token: token.trim() });
+        } catch (e) { setErr(e.message); } finally { setTesting(false); }
+      };
+
+      return (
+        <div className="min-h-screen flex flex-col px-5 py-10 max-w-lg mx-auto">
+          <div className="mb-8">
+            <div className="flex gap-1 mb-4">
+              <div className="w-8 h-8 rounded" style={{ background: '#D4A535' }}/>
+              <div className="w-8 h-8 rounded" style={{ background: '#D4A535' }}/>
+              <div className="w-8 h-8 rounded" style={{ background: '#D4A535' }}/>
+            </div>
+            <h1 className="font-display text-4xl italic mb-2">Scorecard</h1>
+            <p className="opacity-60 text-sm leading-relaxed">Connetti il tuo Google Sheet. Una volta sola.</p>
+          </div>
+
+          <div className="space-y-4">
+            <div>
+              <label className="text-[10px] uppercase tracking-[0.15em] opacity-60 font-mono">URL Apps Script (/exec)</label>
+              <input type="url" value={url} onChange={e => setUrl(e.target.value)} placeholder="https://script.google.com/macros/s/.../exec"
+                     className="w-full mt-1.5 bg-transparent border rounded-lg px-3 py-2.5 text-sm outline-none"
+                     style={{ borderColor: 'rgba(255,255,255,0.1)', color: '#F0EDE6' }} autoComplete="off" />
+            </div>
+            <div>
+              <label className="text-[10px] uppercase tracking-[0.15em] opacity-60 font-mono">Auth token</label>
+              <input type="password" value={token} onChange={e => setToken(e.target.value)} placeholder="quello che hai messo in AUTH_TOKEN"
+                     className="w-full mt-1.5 bg-transparent border rounded-lg px-3 py-2.5 text-sm outline-none"
+                     style={{ borderColor: 'rgba(255,255,255,0.1)', color: '#F0EDE6' }} autoComplete="off" />
+            </div>
+            {err && <div className="text-[12px] px-3 py-2 rounded-lg" style={{ background: 'rgba(232,89,79,0.12)', color: '#E8594F', border: '1px solid rgba(232,89,79,0.3)' }}>{err}</div>}
+            <button onClick={test} disabled={!url || !token || testing}
+                    className="w-full py-3 rounded-lg font-medium text-sm disabled:opacity-30"
+                    style={{ background: '#D4A535', color: '#0B0B0D' }}>
+              {testing ? 'Verifica…' : 'Connetti'}
+            </button>
+          </div>
+
+          <div className="mt-10 pt-6 border-t opacity-70" style={{ borderColor: 'rgba(255,255,255,0.08)' }}>
+            <div className="text-[10px] uppercase tracking-[0.15em] font-mono mb-2 opacity-60">prima volta?</div>
+            <ol className="text-[12px] space-y-1.5 opacity-70">
+              <li>1. Crea un nuovo Google Sheet vuoto</li>
+              <li>2. Estensioni → Apps Script → incolla <code className="font-mono">apps-script.gs</code></li>
+              <li>3. Cambia <code>AUTH_TOKEN</code> con qualcosa di unico</li>
+              <li>4. Esegui <code>initialize()</code> una volta</li>
+              <li>5. Distribuisci → App web → Chiunque → copia URL</li>
+            </ol>
+          </div>
+        </div>
+      );
+    }
+
+    function SettingsSheet({ cfg, onSave, onReset, onClose, lastSync, syncStatus }) {
+      const [url, setUrl] = useState(cfg.url);
+      const [token, setToken] = useState(cfg.token);
+      return (
+        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-5" style={{ background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(8px)' }} onClick={onClose}>
+          <div onClick={e => e.stopPropagation()} className="w-full max-w-lg rounded-t-3xl sm:rounded-2xl border p-5 pb-safe max-h-[90vh] overflow-y-auto" style={{ background: '#141416', borderColor: 'rgba(255,255,255,0.08)' }}>
+            <div className="flex items-center justify-between mb-5">
+              <h3 className="font-display text-[22px] italic">Impostazioni</h3>
+              <button onClick={onClose} className="opacity-60 p-1"><I.X size={18}/></button>
+            </div>
+
+            <div className="mb-5 p-3 rounded-lg" style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)' }}>
+              <div className="text-[10px] uppercase tracking-[0.15em] opacity-60 font-mono mb-1">Stato sync</div>
+              <div className="text-[13px]">{syncStatus === 'ok' ? '✓ Sincronizzato' : syncStatus === 'error' ? '⚠ Errore' : syncStatus === 'offline' ? '● Offline' : syncStatus === 'syncing' ? '↻ Sync…' : '—'}</div>
+              {lastSync && <div className="text-[11px] opacity-50 mt-1 font-mono">Ultimo sync: {lastSync.toLocaleTimeString('it-IT')}</div>}
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="text-[10px] uppercase tracking-[0.15em] opacity-60 font-mono">URL</label>
+                <input value={url} onChange={e => setUrl(e.target.value)}
+                       className="w-full mt-1 bg-transparent border rounded-lg px-3 py-2 text-xs outline-none font-mono"
+                       style={{ borderColor: 'rgba(255,255,255,0.1)', color: '#F0EDE6' }} />
+              </div>
+              <div>
+                <label className="text-[10px] uppercase tracking-[0.15em] opacity-60 font-mono">Token</label>
+                <input type="password" value={token} onChange={e => setToken(e.target.value)}
+                       className="w-full mt-1 bg-transparent border rounded-lg px-3 py-2 text-xs outline-none font-mono"
+                       style={{ borderColor: 'rgba(255,255,255,0.1)', color: '#F0EDE6' }} />
+              </div>
+              <button onClick={() => onSave({ url, token })}
+                      className="w-full py-2.5 rounded-lg font-medium text-sm"
+                      style={{ background: '#D4A535', color: '#0B0B0D' }}>Salva</button>
+            </div>
+
+            <div className="mt-6 pt-5 border-t" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
+              <button onClick={onReset} className="text-[12px] opacity-60 hover:opacity-100" style={{ color: '#E8594F' }}>Disconnetti Sheet</button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // UI BITS
+    // ═════════════════════════════════════════════════════════════════════════
+    function Toast({ toast }) {
+      return (
+        <div className="fixed top-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full border backdrop-blur-xl"
+             style={{ background: 'rgba(20,20,22,0.95)',
+                      borderColor: toast.type === 'win' ? '#D4A535' : toast.type === 'x' ? 'rgba(212,165,53,0.4)' : 'rgba(255,255,255,0.1)',
+                      animation: 'slideDown 0.3s ease-out' }}>
+          <span className="text-[13px] font-mono tracking-wide">{toast.text}</span>
+        </div>
+      );
+    }
+
+    function Confetti() {
+      const pieces = Array.from({ length: 40 }, (_, i) => i);
+      return (
+        <div className="fixed inset-0 z-40 pointer-events-none overflow-hidden">
+          {pieces.map(i => {
+            const left = Math.random() * 100;
+            const delay = Math.random() * 0.5;
+            const dur = 1.5 + Math.random() * 1;
+            const color = ['#D4A535', '#E8594F', '#5B93C7', '#F0EDE6'][i % 4];
+            return <div key={i} className="absolute top-0" style={{ left: `${left}%`, width: '6px', height: '12px', background: color, animation: `confetti ${dur}s ease-in ${delay}s forwards`, transform: `rotate(${Math.random()*360}deg)` }} />;
+          })}
+        </div>
+      );
+    }
+
+    function LoadingSplash({ onReset }) {
+      return (
+        <div className="min-h-screen flex flex-col items-center justify-center gap-4">
+          <div className="font-display text-2xl italic opacity-60">caricamento…</div>
+          <button onClick={onReset} className="text-[11px] opacity-30 hover:opacity-70 mt-8">reset config</button>
+        </div>
+      );
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // MOUNT + SW
+    // ═════════════════════════════════════════════════════════════════════════
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js').catch(err => console.warn('SW fail', err));
+      });
+    }
+  </script>
+</body>
+</html>
