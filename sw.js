@@ -1,7 +1,7 @@
-// Scorecard Service Worker · v1.2.0 · 2026-04-28
+// Scorecard Service Worker · v1.3.0 · 2026-04-29
 // Strategia: network-first per HTML, cache-first per asset statici
 // IMPORTANTE: cambia il numero CACHE qui sotto a OGNI release del frontend
-const CACHE = 'scorecard-v1.2.0';
+const CACHE = 'scorecard-v1.3.0';
 const ASSETS = [
   './',
   './manifest.webmanifest',

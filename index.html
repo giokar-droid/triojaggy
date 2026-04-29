@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
   <title>Scorecard — Mai Zero</title>
-  <meta name="app-version" content="1.2.0" />
-  <meta name="app-build-date" content="2026-04-28" />
+  <meta name="app-version" content="1.3.0" />
+  <meta name="app-build-date" content="2026-04-29" />
   <!--
-    Scorecard PWA · v1.2.0 · build 2026-04-28
+    Scorecard PWA · v1.3.0 · build 2026-04-29
     Per verificare la versione: cerca "APP_VERSION" nello script.
   -->
 
@@ -65,8 +65,8 @@
     // ═════════════════════════════════════════════════════════════════════════
     // VERSION — bump every release so we know what's deployed
     // ═════════════════════════════════════════════════════════════════════════
-    const APP_VERSION = '1.2.0';
-    const APP_BUILD_DATE = '2026-04-28';
+    const APP_VERSION = '1.3.0';
+    const APP_BUILD_DATE = '2026-04-29';
 
     const BLOCKS = {
       soldi:        { id:'soldi',        name:'SOLDI',        tagline:'pipeline → chiusure',     required:true,  order:1, accent:'#E8594F', accentSoft:'rgba(232,89,79,0.10)',  accentGlow:'rgba(232,89,79,0.35)',
@@ -81,7 +81,10 @@
     const BLOCK_ORDER = ['soldi','critico','mantenimento','bonus'];
     const REQUIRED_BLOCKS = BLOCK_ORDER.filter(b => BLOCKS[b].required);
 
-    const XP = { action: 10, earnsX: 15, threeX: 30, streakSave: 25, streakMilestone: 50 };
+    const XP = { action: 10, earnsX: 15, threeX: 30, streakSave: 25, streakMilestone: 50, minutesTarget: 50 };
+    const DEFAULT_MINUTES_GOAL = 300;
+    const MINUTES_DEFAULT = 15;
+    const MINUTES_QUICK = [5, 15, 30, 60];
 
     const LEVELS = [
       { name: 'Apprendista',      threshold: 0 },
@@ -119,11 +122,22 @@
       id: l.id, date: l.date, block: l.block, taskId: l.task_id || null,
       title: l.title, xp: Number(l.xp_earned) || 0, earnsX: String(l.earns_x) === 'true',
       timestamp: l.timestamp,
+      note: l.note || '',
+      subtaskId: l.subtask_id || null,
+      minutes: Number(l.minutes) || 0,
     });
+    const parseChecklist = (raw) => {
+      if (!raw) return [];
+      if (Array.isArray(raw)) return raw;
+      try { const p = JSON.parse(raw); return Array.isArray(p) ? p : []; }
+      catch { return []; }
+    };
     const normalizeTask = (t) => ({
       id: t.id, block: t.block, title: t.title,
       priority: Number(t.priority) || 2, status: t.status || 'open',
       notes: t.notes || '', dueDate: t.due_date || '',
+      checklist: parseChecklist(t.checklist),
+      totalMinutes: Number(t.total_minutes) || 0,
     });
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -192,34 +206,77 @@
         const p = op.payload || {};
         if (op.action === 'add_task') {
           if (taskById(p.id) === -1) {
-            tasks.push({ id: p.id, block: p.block, title: p.title, priority: p.priority || 2, status: 'open', notes: p.notes || '', dueDate: '' });
+            tasks.push({
+              id: p.id, block: p.block, title: p.title,
+              priority: p.priority || 2, status: 'open',
+              notes: p.notes || '', dueDate: '',
+              checklist: parseChecklist(p.checklist),
+              totalMinutes: 0,
+            });
           }
         } else if (op.action === 'log_action') {
-          // The client uses p.log_id as the optimistic id; server respects it.
           const localLogId = p.log_id || ('l-q-' + (op.queued_at || Date.now()));
           if (logById(localLogId) === -1) {
-            logs.push({ id: localLogId, date: p.date, block: p.block, taskId: p.task_id || null, title: p.title, xp: p.xp_earned || 0, earnsX: !!p.earns_x, timestamp: new Date(op.queued_at || Date.now()).toISOString() });
+            logs.push({
+              id: localLogId, date: p.date, block: p.block,
+              taskId: p.task_id || null, title: p.title,
+              xp: p.xp_earned || 0, earnsX: !!p.earns_x,
+              timestamp: new Date(op.queued_at || Date.now()).toISOString(),
+              note: p.note || '',
+              subtaskId: p.subtask_id || null,
+              minutes: Number(p.minutes) || 0,
+            });
             totalXp += p.xp_earned || 0;
             if (p.task_id) {
               const i = taskById(p.task_id);
-              if (i >= 0) tasks[i] = { ...tasks[i], status: 'done' };
+              if (i >= 0) {
+                const cur = tasks[i];
+                let newChecklist = cur.checklist;
+                if (p.checklist_update) newChecklist = parseChecklist(p.checklist_update);
+                tasks[i] = {
+                  ...cur,
+                  status: p.close_task ? 'done' : cur.status,
+                  totalMinutes: (cur.totalMinutes || 0) + (Number(p.minutes) || 0),
+                  checklist: newChecklist,
+                };
+              }
             }
             if (p.new_streak !== undefined) streak = p.new_streak;
             lastActiveDate = p.date;
           }
         } else if (op.action === 'undo_log') {
-          // Try matching by id; if log already gone from server (because undo succeeded), we still subtract xp once
           const idx = logs.findIndex(l => l.id === p.log_id);
           if (idx >= 0) {
             const removed = logs[idx];
             logs.splice(idx, 1);
             totalXp = Math.max(0, totalXp - (removed.xp || p.xp_to_remove || 0));
+            // restore minutes on task
+            if (removed.taskId) {
+              const ti = taskById(removed.taskId);
+              if (ti >= 0) {
+                tasks[ti] = { ...tasks[ti], totalMinutes: Math.max(0, (tasks[ti].totalMinutes || 0) - (removed.minutes || 0)) };
+              }
+            }
           } else {
             totalXp = Math.max(0, totalXp - (p.xp_to_remove || 0));
           }
-          if (p.task_id) {
+          if (p.task_id && p.was_closed) {
             const ti = taskById(p.task_id);
             if (ti >= 0) tasks[ti] = { ...tasks[ti], status: 'open' };
+          }
+        } else if (op.action === 'update_task') {
+          const i = taskById(p.id);
+          if (i >= 0) {
+            const u = p.updates || {};
+            tasks[i] = {
+              ...tasks[i],
+              ...(u.title !== undefined ? { title: u.title } : {}),
+              ...(u.block !== undefined ? { block: u.block } : {}),
+              ...(u.priority !== undefined ? { priority: Number(u.priority) || 2 } : {}),
+              ...(u.notes !== undefined ? { notes: u.notes } : {}),
+              ...(u.status !== undefined ? { status: u.status } : {}),
+              ...(u.checklist !== undefined ? { checklist: parseChecklist(u.checklist) } : {}),
+            };
           }
         } else if (op.action === 'delete_task') {
           tasks = tasks.filter(t => t.id !== p.id);
@@ -255,6 +312,7 @@
       Zap:      (p) => <Icon {...p} d={<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>} />,
       Alert:    (p) => <Icon {...p} d={<><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></>} />,
       Circle:   (p) => <Icon {...p} d={<circle cx="12" cy="12" r="10"/>} />,
+      MoreH:    (p) => <Icon {...p} d={<><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></>} />,
       Cloud:    (p) => <Icon {...p} d={<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>} />,
       CloudOff: (p) => <Icon {...p} d={<><path d="M22.61 16.95A5 5 0 0 0 18 10h-1.26a8 8 0 0 0-7.05-6M5 5a8 8 0 0 0 4 15h9a5 5 0 0 0 1.7-.3"/><line x1="1" y1="1" x2="23" y2="23"/></>} />,
       Refresh:  (p) => <Icon {...p} d={<><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></>} />,
@@ -276,7 +334,9 @@
       const [celebrate, setCelebrate] = useState(false);
       const [addModal, setAddModal] = useState(null);
       const [pickForMe, setPickForMe] = useState(null);
+      const [openTask, setOpenTask] = useState(null); // task object being edited
       const [showSettings, setShowSettings] = useState(false);
+      const [minutesGoal, setMinutesGoal] = useState(DEFAULT_MINUTES_GOAL);
 
       // Carica stato iniziale
       useEffect(() => {
@@ -325,6 +385,9 @@
           setState(merged);
           saveCache(merged);
           setBackendVersion(raw.version || 'pre-1.2');
+          if (raw.settings && raw.settings.minutes_target) {
+            setMinutesGoal(Number(raw.settings.minutes_target) || DEFAULT_MINUTES_GOAL);
+          }
           setSyncStatus(stillPending.length ? 'pending' : 'ok');
           setLastSync(new Date());
           setTimeout(() => setSyncStatus('idle'), 1500);
@@ -338,8 +401,12 @@
       // Computed
       const today = todayKey();
       const todayLogs = useMemo(() => (state?.logs || []).filter(l => l.date === today), [state, today]);
+      const minutesToday = useMemo(() => todayLogs.reduce((s, l) => s + (l.minutes || 0), 0), [todayLogs]);
+      // Block earns X today only if at least one log of that block has progress (note OR subtask OR minutes>0)
+      const isProgressLog = (l) => !!(l.note || l.subtaskId || l.minutes > 0);
       const xEarnedToday = useMemo(() => {
-        const s = new Set(todayLogs.map(l => l.block));
+        const s = new Set();
+        todayLogs.forEach(l => { if (isProgressLog(l)) s.add(l.block); });
         return BLOCK_ORDER.filter(b => s.has(b));
       }, [todayLogs]);
       const requiredXToday = xEarnedToday.filter(b => BLOCKS[b].required).length;
@@ -353,45 +420,101 @@
 
       const pushToast = (t) => { setToast(t); setTimeout(() => setToast(null), 2200); };
 
-      const logAction = (block, title, taskId = null) => {
+      // logAction now takes an opts object with optional: note, subtaskId, minutes, closeTask, checklistUpdate
+      // Earning an X requires that the action represents real progress:
+      //   - has a non-empty note, OR
+      //   - has a subtaskId (a checkbox was ticked), OR
+      //   - closeTask is true (task definitively closed)
+      // Otherwise it's just a log entry without X (unusual — kept for shortcuts/legacy).
+      const logAction = (block, title, taskId = null, opts = {}) => {
         if (!state) return;
-        const now = new Date();
-        const earnsX = !todayLogs.some(l => l.block === block);
-        let xp = XP.action;
-        if (earnsX) xp += XP.earnsX;
-        const newReq = new Set(todayLogs.filter(l => BLOCKS[l.block]?.required).map(l => l.block));
-        if (BLOCKS[block].required) newReq.add(block);
-        const hitsThree = newReq.size === 3 && requiredXToday < 3;
-        if (hitsThree) xp += XP.threeX;
-        if (isLate && requiredXToday === 0 && BLOCKS[block].required) xp += XP.streakSave;
+        const note = (opts.note || '').trim();
+        const subtaskId = opts.subtaskId || null;
+        const minutes = Number(opts.minutes) || 0;
+        const closeTask = !!opts.closeTask;
+        const checklistUpdate = opts.checklistUpdate; // array or null
+        const checklistUpdateStr = checklistUpdate ? JSON.stringify(checklistUpdate) : null;
 
-        // Use queued_at-based ID so it matches what reconcile() generates from the queue
+        const isProgress = !!(note || subtaskId || closeTask);
+        const blockHadX = todayLogs.some(l => l.block === block && (l.note || l.subtaskId || l.title === '__close__' || true)); // any prior log of block earns X today
+        // Real rule: this earns X only if it's the FIRST progress action of the block today
+        // Recompute: a block "has X today" if there's already at least one progress log of that block
+        const blockHasProgressToday = todayLogs.some(l => l.block === block && (l.note || l.subtaskId || l.minutes > 0 || l.xp >= XP.action + XP.earnsX));
+        const earnsX = isProgress && !blockHasProgressToday;
+
+        let xp = isProgress ? XP.action : 0;
+        if (earnsX) xp += XP.earnsX;
+
+        // hits 3 X
+        const reqBlocksWithX = new Set();
+        todayLogs.forEach(l => { if (BLOCKS[l.block]?.required && (l.note || l.subtaskId || l.minutes > 0)) reqBlocksWithX.add(l.block); });
+        if (earnsX && BLOCKS[block].required) reqBlocksWithX.add(block);
+        const reqXBefore = todayLogs.reduce((s, l) => {
+          if (BLOCKS[l.block]?.required && (l.note || l.subtaskId || l.minutes > 0)) s.add(l.block);
+          return s;
+        }, new Set()).size;
+        const hitsThree = earnsX && BLOCKS[block].required && reqBlocksWithX.size === 3 && reqXBefore < 3;
+        if (hitsThree) xp += XP.threeX;
+        if (isLate && earnsX && BLOCKS[block].required && reqXBefore === 0) xp += XP.streakSave;
+
+        // Minutes target bonus: if total minutes today crosses the goal with this log, bonus
+        const minutesToday = todayLogs.reduce((s, l) => s + (l.minutes || 0), 0);
+        const goal = state.minutesGoal || DEFAULT_MINUTES_GOAL;
+        const crossesGoal = minutesToday < goal && (minutesToday + minutes) >= goal;
+        if (crossesGoal) xp += XP.minutesTarget;
+
         const queuedAt = Date.now();
         const tmpId = 'l-q-' + queuedAt;
-        const newLog = { id: tmpId, date: today, block, taskId, title, xp, earnsX, timestamp: now.toISOString() };
+        const now = new Date();
+        const newLog = {
+          id: tmpId, date: today, block, taskId,
+          title: title || '', xp, earnsX, timestamp: now.toISOString(),
+          note, subtaskId, minutes,
+        };
 
         // streak
         let newStreak = state.streak;
-        if (state.lastActiveDate !== today) {
+        if (earnsX && state.lastActiveDate !== today) {
           const y = new Date(); y.setDate(y.getDate() - 1);
           const yKey = dateKey(y);
           if (state.lastActiveDate === yKey) newStreak = state.streak + 1;
           else newStreak = 1;
         }
 
+        // Apply locally
+        const newTasks = state.tasks.map(t => {
+          if (t.id !== taskId) return t;
+          return {
+            ...t,
+            status: closeTask ? 'done' : t.status,
+            totalMinutes: (t.totalMinutes || 0) + minutes,
+            checklist: checklistUpdate ? checklistUpdate : t.checklist,
+          };
+        });
+
         const newState = {
           ...state,
           logs: [...state.logs, newLog],
-          tasks: taskId ? state.tasks.map(t => t.id === taskId ? { ...t, status: 'done' } : t) : state.tasks,
+          tasks: newTasks,
           totalXp: state.totalXp + xp,
-          streak: newStreak,
-          lastActiveDate: today,
+          streak: earnsX ? newStreak : state.streak,
+          lastActiveDate: earnsX ? today : state.lastActiveDate,
         };
         setState(newState); saveCache(newState);
 
-        // queue sync — manually push so we control queued_at to match the optimistic id
+        // queue sync
         const q = loadQueue();
-        q.push({ action: 'log_action', payload: { log_id: tmpId, date: today, block, task_id: taskId, title, xp_earned: xp, earns_x: earnsX, new_streak: newStreak }, queued_at: queuedAt, attempts: 0 });
+        q.push({
+          action: 'log_action',
+          payload: {
+            log_id: tmpId, date: today, block, task_id: taskId, title: title || '',
+            xp_earned: xp, earns_x: earnsX, new_streak: earnsX ? newStreak : undefined,
+            note, subtask_id: subtaskId, minutes,
+            close_task: closeTask,
+            checklist_update: checklistUpdateStr,
+          },
+          queued_at: queuedAt, attempts: 0,
+        });
         saveQueue(q);
         if (cfg && navigator.onLine) {
           setSyncStatus('syncing');
@@ -403,19 +526,18 @@
 
         // UX feedback
         if (hitsThree) { setCelebrate(true); setTimeout(() => setCelebrate(false), 2500); pushToast({ type: 'win', text: `🏆 GIORNATA VINTA · +${xp} XP` }); }
+        else if (crossesGoal) pushToast({ type: 'win', text: `🎯 ${goal} min raggiunti · +${xp} XP` });
         else if (earnsX) pushToast({ type: 'x', text: `✓ X ${BLOCKS[block].name} · +${xp} XP` });
-        else pushToast({ type: 'ok', text: `+${xp} XP` });
+        else if (xp > 0) pushToast({ type: 'ok', text: `+${xp} XP${minutes ? ` · ${minutes} min` : ''}` });
+        else pushToast({ type: 'ok', text: 'Aggiornato' });
 
-        // trigger haptic on iOS
         if (navigator.vibrate) navigator.vibrate(earnsX ? [10, 40, 10] : 10);
       };
 
-      // Enqueue + try to flush immediately. The queue is always the source
-      // of truth for "pending" ops, so refresh can preserve them.
+      // Enqueue + try to flush immediately
       const enqueueAndFlush = (action, payload) => {
         enqueue({ action, payload });
         if (cfg && navigator.onLine) {
-          // fire and forget; status updates happen via refresh
           flushQueue(cfg).then(allOk => {
             setSyncStatus(allOk ? 'ok' : 'pending');
             setTimeout(() => setSyncStatus('idle'), 1200);
@@ -423,12 +545,36 @@
         }
       };
 
-      const addTask = (block, title, priority) => {
+      const addTask = (block, title, priority, opts = {}) => {
         const tmpId = 't-' + Date.now() + '-' + Math.random().toString(36).slice(2,6);
-        const newTask = { id: tmpId, block, title, priority, status: 'open', notes: '', dueDate: '' };
+        const newTask = {
+          id: tmpId, block, title, priority,
+          status: 'open', notes: opts.notes || '', dueDate: '',
+          checklist: opts.checklist || [], totalMinutes: 0,
+        };
         const ns = { ...state, tasks: [...state.tasks, newTask] };
         setState(ns); saveCache(ns);
-        enqueueAndFlush('add_task', { id: tmpId, block, title, priority, notes: '' });
+        enqueueAndFlush('add_task', {
+          id: tmpId, block, title, priority,
+          notes: opts.notes || '',
+          checklist: JSON.stringify(opts.checklist || []),
+        });
+        return tmpId;
+      };
+
+      const updateTask = (id, updates) => {
+        const ns = {
+          ...state,
+          tasks: state.tasks.map(t => t.id === id ? { ...t, ...updates } : t),
+        };
+        setState(ns); saveCache(ns);
+        // Send to backend with checklist serialized
+        const payload = { id, updates: {
+          ...updates,
+          ...(updates.checklist !== undefined ? { checklist: JSON.stringify(updates.checklist) } : {}),
+          ...(updates.priority !== undefined ? { priority: Number(updates.priority) } : {}),
+        }};
+        enqueueAndFlush('update_task', payload);
       };
 
       const deleteTask = (id) => {
@@ -441,18 +587,31 @@
         if (!state?.logs.length) return;
         const target = state.logs.find(l => l.id === logId);
         if (!target) return;
+        const wasClosed = target.taskId
+          ? state.tasks.find(t => t.id === target.taskId)?.status === 'done'
+          : false;
         const ns = {
           ...state,
           logs: state.logs.filter(l => l.id !== logId),
           totalXp: Math.max(0, state.totalXp - target.xp),
-          tasks: target.taskId ? state.tasks.map(t => t.id === target.taskId ? { ...t, status: 'open' } : t) : state.tasks,
+          tasks: target.taskId ? state.tasks.map(t => {
+            if (t.id !== target.taskId) return t;
+            return {
+              ...t,
+              status: wasClosed ? 'open' : t.status,
+              totalMinutes: Math.max(0, (t.totalMinutes || 0) - (target.minutes || 0)),
+            };
+          }) : state.tasks,
         };
         setState(ns); saveCache(ns);
         pushToast({ type: 'ok', text: `Annullato · −${target.xp} XP` });
-        // ALSO: cancel any still-pending log_action with the same id (idempotency on client side)
+        // Cancel any still-pending log_action with same id
         const q = loadQueue().filter(op => !(op.action === 'log_action' && op.payload && op.payload.log_id === logId));
         saveQueue(q);
-        enqueueAndFlush('undo_log', { log_id: target.id, task_id: target.taskId, xp_to_remove: target.xp });
+        enqueueAndFlush('undo_log', {
+          log_id: target.id, task_id: target.taskId,
+          xp_to_remove: target.xp, was_closed: wasClosed,
+        });
       };
 
       const undoLast = () => {
@@ -464,8 +623,11 @@
         const empty = REQUIRED_BLOCKS.find(b => !xEarnedToday.includes(b));
         const target = empty || 'bonus';
         const open = (state?.tasks || []).filter(t => t.block === target && t.status === 'open').sort((a,b) => a.priority - b.priority);
-        if (open.length) setPickForMe({ source: 'task', taskId: open[0].id, title: open[0].title, block: target });
-        else {
+        if (open.length) {
+          // Open the editor directly with the chosen task
+          setOpenTask(open[0]);
+        } else {
+          // No real task — fall back to suggestion as before
           const idx = Math.floor(Math.random() * BLOCKS[target].suggestions.length);
           setPickForMe({ source: 'suggestion', title: BLOCKS[target].suggestions[idx], block: target });
         }
@@ -493,18 +655,30 @@
             {view === 'today' && (
               <TodayView state={state} todayLogs={todayLogs} xEarnedToday={xEarnedToday}
                          requiredXToday={requiredXToday} dayStatus={dayStatus} isLate={isLate}
+                         minutesToday={minutesToday} minutesGoal={minutesGoal}
                          pickForMe={pickForMe} setPickForMe={setPickForMe} pickNext={pickNext}
+                         onOpenTask={(t) => setOpenTask(t)}
                          logAction={logAction} setAddModal={setAddModal} undoLast={undoLast} undoLog={undoLog} />
             )}
             {view === 'tasks' && (
-              <TasksView state={state} logAction={logAction} deleteTask={deleteTask} setAddModal={setAddModal} undoLog={undoLog} />
+              <TasksView state={state} logAction={logAction} deleteTask={deleteTask}
+                         setAddModal={setAddModal} undoLog={undoLog}
+                         onOpenTask={(t) => setOpenTask(t)} />
             )}
-            {view === 'week' && <WeekView state={state} />}
+            {view === 'week' && <WeekView state={state} minutesGoal={minutesGoal} />}
           </div>
 
           <TabBar view={view} setView={setView} />
 
           {addModal && <AddTaskModal block={addModal.block} onAdd={(t,p) => { addTask(addModal.block, t, p); setAddModal(null); }} onClose={() => setAddModal(null)} />}
+          {openTask && <TaskEditor task={state.tasks.find(t => t.id === openTask.id) || openTask}
+                                   logs={state.logs.filter(l => l.taskId === openTask.id).sort((a,b) => new Date(b.timestamp) - new Date(a.timestamp))}
+                                   onClose={() => setOpenTask(null)}
+                                   onUpdate={(updates) => updateTask(openTask.id, updates)}
+                                   onDelete={() => { if (confirm('Eliminare definitivamente questa task?')) { deleteTask(openTask.id); setOpenTask(null); } }}
+                                   onLogProgress={(opts) => { logAction(openTask.block, openTask.title, openTask.id, opts); }}
+                                   onUndoLog={undoLog}
+                                   />}
           {toast && <Toast toast={toast} />}
           {celebrate && <Confetti />}
           {showSettings && <SettingsSheet cfg={cfg}
@@ -600,9 +774,10 @@
     // TODAY VIEW
     // ═════════════════════════════════════════════════════════════════════════
 
-    function TodayView({ state, todayLogs, xEarnedToday, requiredXToday, dayStatus, isLate, pickForMe, setPickForMe, pickNext, logAction, setAddModal, undoLast, undoLog }) {
+    function TodayView({ state, todayLogs, xEarnedToday, requiredXToday, dayStatus, isLate, minutesToday, minutesGoal, pickForMe, setPickForMe, pickNext, onOpenTask, logAction, setAddModal, undoLast, undoLog }) {
       const statusLabel = dayStatus === 'won' ? 'GIORNATA VINTA' : dayStatus === 'ok' ? 'GIORNATA OK' : dayStatus === 'min' ? 'MINIMA' : 'AZZERATA';
       const statusColor = dayStatus === 'won' ? '#D4A535' : dayStatus === 'ok' ? '#8FB562' : dayStatus === 'min' ? '#D4A535' : '#E8594F';
+      const minutesPct = Math.min(1, minutesToday / Math.max(1, minutesGoal));
 
       return (
         <div>
@@ -621,6 +796,21 @@
                 <div className="flex gap-1.5 justify-end">
                   {REQUIRED_BLOCKS.map(b => <Stamp key={b} earned={xEarnedToday.includes(b)} accent={BLOCKS[b].accent} />)}
                 </div>
+              </div>
+            </div>
+
+            {/* Minutes goal */}
+            <div className="mt-4 pt-4 border-t" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
+              <div className="flex items-baseline justify-between mb-1.5">
+                <div className="text-[10px] uppercase tracking-[0.15em] opacity-60 font-mono">minuti netti</div>
+                <div className="font-mono text-[12px] tabular-nums">
+                  <span style={{ color: minutesPct >= 1 ? '#D4A535' : '#F0EDE6' }}>{minutesToday}</span>
+                  <span className="opacity-40"> / {minutesGoal} min</span>
+                </div>
+              </div>
+              <div className="h-[3px] rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.06)' }}>
+                <div className="h-full rounded-full transition-all duration-500"
+                     style={{ width: `${minutesPct*100}%`, background: minutesPct >= 1 ? 'linear-gradient(90deg, #D4A535, #E8B84F)' : 'rgba(212,165,53,0.6)' }} />
               </div>
             </div>
 
@@ -644,13 +834,13 @@
                   </div>
                   <div className="text-left">
                     <div className="text-sm font-medium">Scegli per me</div>
-                    <div className="text-[11px] opacity-50">1 azione. Zero pensieri.</div>
+                    <div className="text-[11px] opacity-50">Apre la task del blocco più scoperto</div>
                   </div>
                 </div>
                 <I.Chevron size={18} style={{ opacity: 0.4 }} />
               </button>
             ) : <PickedCard picked={pickForMe}
-                  onDo={() => { logAction(pickForMe.block, pickForMe.title, pickForMe.taskId); setPickForMe(null); }}
+                  onDo={() => { logAction(pickForMe.block, pickForMe.title, null, { note: pickForMe.title, minutes: MINUTES_DEFAULT }); setPickForMe(null); }}
                   onDismiss={() => setPickForMe(null)}
                   onShuffle={pickNext} />
             }
@@ -662,7 +852,8 @@
                 earned={xEarnedToday.includes(bid)}
                 todayLogs={todayLogs.filter(l => l.block === bid)}
                 openTasks={state.tasks.filter(t => t.block === bid && t.status === 'open')}
-                onLog={(title, taskId) => logAction(bid, title, taskId)}
+                onOpenTask={onOpenTask}
+                onLogQuick={(title) => logAction(bid, title, null, { note: title, minutes: MINUTES_DEFAULT })}
                 onUndoLog={undoLog}
                 onAdd={() => setAddModal({ block: bid })} />
             ))}
@@ -715,7 +906,7 @@
       );
     }
 
-    function BlockCard({ block, earned, todayLogs, openTasks, onLog, onUndoLog, onAdd }) {
+    function BlockCard({ block, earned, todayLogs, openTasks, onOpenTask, onLogQuick, onUndoLog, onAdd }) {
       const [exp, setExp] = useState(false);
       const top = openTasks.sort((a,b) => a.priority - b.priority).slice(0, exp ? 99 : 2);
       const sug = block.suggestions.slice(0, 3);
@@ -736,16 +927,10 @@
                 </div>
               </div>
               {earned ? (
-                <button onClick={() => {
-                  if (confirm(`Annullare la X di ${block.name}?\n\nVerranno tolti gli XP guadagnati e la task tornerà aperta.`)) {
-                    // undo all logs of this block today (usually 1)
-                    todayLogs.forEach(l => onUndoLog && onUndoLog(l.id));
-                  }
-                }} className="flex items-center gap-1 px-2 py-1 rounded-full active:scale-95"
-                   style={{ background: block.accent }} title="Tocca per annullare">
+                <div className="flex items-center gap-1 px-2 py-1 rounded-full" style={{ background: block.accent }}>
                   <I.Check size={11} stroke={3} style={{ color: '#0B0B0D' }}/>
                   <span className="text-[10px] font-bold tracking-wider" style={{ color: '#0B0B0D' }}>X</span>
-                </button>
+                </div>
               ) : (<div className="text-[10px] opacity-40 font-mono">— X</div>)}
             </div>
 
@@ -754,7 +939,8 @@
                 {todayLogs.map(l => (
                   <div key={l.id} className="text-[11px] pl-2 pr-1 py-1 rounded-md flex items-center gap-1 group" style={{ background: 'rgba(255,255,255,0.04)' }}>
                     <I.Check size={10} style={{ color: block.accent }}/>
-                    <span className="opacity-70">{l.title}</span>
+                    <span className="opacity-70">{l.title || l.note}</span>
+                    {l.minutes > 0 && <span className="text-[10px] opacity-50 font-mono">· {l.minutes}m</span>}
                     <button onClick={() => onUndoLog && onUndoLog(l.id)}
                             className="ml-1 p-0.5 rounded opacity-50 hover:opacity-100 active:scale-90"
                             title="Annulla questa azione"
@@ -767,13 +953,19 @@
             )}
 
             <div className="space-y-1.5">
-              {top.map(t => <QuickRow key={t.id} title={t.title} priority={t.priority} accent={block.accent} onClick={() => onLog(t.title, t.id)} />)}
+              {top.map(t => (
+                <QuickRow key={t.id} task={t} accent={block.accent}
+                          onClick={() => onOpenTask && onOpenTask(t)} />
+              ))}
               {!exp && openTasks.length > 2 && (
                 <button onClick={() => setExp(true)} className="text-[11px] opacity-50 px-2 py-1">+ {openTasks.length - 2} altre</button>
               )}
               {exp && (<>
-                <div className="text-[10px] uppercase tracking-wider opacity-40 mt-2 px-2">suggerimenti</div>
-                {sug.map((s, i) => <QuickRow key={i} title={s} suggestion accent={block.accent} onClick={() => onLog(s)} />)}
+                <div className="text-[10px] uppercase tracking-wider opacity-40 mt-2 px-2">suggerimenti rapidi</div>
+                {sug.map((s, i) => (
+                  <QuickRow key={i} title={s} suggestion accent={block.accent}
+                            onClick={() => onLogQuick && onLogQuick(s)} />
+                ))}
               </>)}
             </div>
 
@@ -790,12 +982,21 @@
       );
     }
 
-    function QuickRow({ title, priority, suggestion, accent, onClick }) {
+    function QuickRow({ task, title, suggestion, accent, onClick }) {
+      // If task is provided, render task (interactive opens editor); else render text suggestion
+      const displayTitle = task ? task.title : title;
+      const priority = task?.priority;
       const pDot = priority === 1 ? accent : priority === 2 ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.2)';
+      const checklistDone = task?.checklist?.filter(c => c.done).length || 0;
+      const checklistTotal = task?.checklist?.length || 0;
       return (
         <button onClick={onClick} className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-white/5 transition-colors text-left active:scale-[0.99]">
           <I.Circle size={16} style={{ opacity: 0.4, color: suggestion ? 'rgba(255,255,255,0.4)' : accent }}/>
-          <span className="flex-1 text-[13px]" style={{ opacity: suggestion ? 0.6 : 0.9, fontStyle: suggestion ? 'italic' : 'normal' }}>{title}</span>
+          <span className="flex-1 text-[13px]" style={{ opacity: suggestion ? 0.6 : 0.9, fontStyle: suggestion ? 'italic' : 'normal' }}>{displayTitle}</span>
+          {checklistTotal > 0 && (
+            <span className="text-[10px] font-mono opacity-50">{checklistDone}/{checklistTotal}</span>
+          )}
+          {task?.totalMinutes > 0 && <span className="text-[10px] opacity-40 font-mono">{task.totalMinutes}m</span>}
           {!suggestion && priority && <div className="w-1.5 h-1.5 rounded-full" style={{ background: pDot }}/>}
         </button>
       );
@@ -804,13 +1005,12 @@
     // ═════════════════════════════════════════════════════════════════════════
     // TASKS VIEW
     // ═════════════════════════════════════════════════════════════════════════
-    function TasksView({ state, logAction, deleteTask, setAddModal, undoLog }) {
+    function TasksView({ state, logAction, deleteTask, setAddModal, undoLog, onOpenTask }) {
       const [filter, setFilter] = useState('all');
       const filtered = filter === 'all' ? state.tasks : state.tasks.filter(t => t.block === filter);
       const open = filtered.filter(t => t.status === 'open').sort((a,b) => a.priority - b.priority);
       const done = filtered.filter(t => t.status === 'done').slice(-10).reverse();
 
-      // Helper: find the most recent log for a given task id (so we can undo it)
       const findLastLogForTask = (taskId) => {
         for (let i = state.logs.length - 1; i >= 0; i--) {
           if (state.logs[i].taskId === taskId) return state.logs[i];
@@ -831,7 +1031,7 @@
           </div>
 
           <div className="space-y-2">
-            {open.map(t => <TaskRow key={t.id} task={t} onDone={() => logAction(t.block, t.title, t.id)} onDelete={() => deleteTask(t.id)} />)}
+            {open.map(t => <TaskRow key={t.id} task={t} onOpen={() => onOpenTask && onOpenTask(t)} onDelete={() => deleteTask(t.id)} />)}
             {open.length === 0 && <div className="text-center py-8 opacity-40 text-sm">Nessuna task aperta in questo blocco.</div>}
           </div>
 
@@ -850,7 +1050,8 @@
                   return (
                     <div key={t.id} className="flex items-center gap-2 text-[12px] py-1.5 px-1 rounded group">
                       <I.Check size={12} style={{ color: BLOCKS[t.block]?.accent, opacity: 0.6 }}/>
-                      <span className="flex-1 line-through opacity-50">{t.title}</span>
+                      <button className="flex-1 text-left line-through opacity-50 hover:opacity-80"
+                              onClick={() => onOpenTask && onOpenTask(t)}>{t.title}</button>
                       {log && undoLog && (
                         <button onClick={() => {
                                   if (confirm(`Riaprire "${t.title}"?\nVerranno tolti ${log.xp} XP.`)) undoLog(log.id);
@@ -881,22 +1082,29 @@
       );
     }
 
-    function TaskRow({ task, onDone, onDelete }) {
+    function TaskRow({ task, onOpen, onDelete }) {
       const b = BLOCKS[task.block];
       if (!b) return null;
+      const checklistDone = task.checklist?.filter(c => c.done).length || 0;
+      const checklistTotal = task.checklist?.length || 0;
       return (
         <div className="flex items-center gap-3 p-3 rounded-lg border group" style={{ borderColor: 'rgba(255,255,255,0.06)', background: 'rgba(255,255,255,0.015)' }}>
-          <button onClick={onDone} className="w-6 h-6 rounded-full border-2 flex items-center justify-center active:scale-110"
-                  style={{ borderColor: b.accent }}>
-            <div className="w-2 h-2 rounded-full" style={{ background: b.accent, opacity: 0.5 }}/>
-          </button>
-          <div className="flex-1 min-w-0">
-            <div className="text-[14px] truncate">{task.title}</div>
-            <div className="flex items-center gap-2 mt-0.5">
-              <span className="text-[10px] uppercase tracking-wider font-mono" style={{ color: b.accent, opacity: 0.8 }}>{b.name}</span>
-              {task.notes && <span className="text-[11px] opacity-50 truncate">· {task.notes}</span>}
+          <button onClick={onOpen} className="flex-1 flex items-center gap-3 min-w-0 text-left active:scale-[0.99]">
+            <div className="w-6 h-6 rounded-full border-2 flex items-center justify-center" style={{ borderColor: b.accent }}>
+              <div className="w-2 h-2 rounded-full" style={{ background: b.accent, opacity: 0.5 }}/>
             </div>
-          </div>
+            <div className="flex-1 min-w-0">
+              <div className="text-[14px] truncate">{task.title}</div>
+              <div className="flex items-center gap-2 mt-0.5">
+                <span className="text-[10px] uppercase tracking-wider font-mono" style={{ color: b.accent, opacity: 0.8 }}>{b.name}</span>
+                {checklistTotal > 0 && (
+                  <span className="text-[10px] opacity-50 font-mono">{checklistDone}/{checklistTotal} ☑</span>
+                )}
+                {task.totalMinutes > 0 && <span className="text-[10px] opacity-50 font-mono">{task.totalMinutes}m</span>}
+                {task.notes && <span className="text-[11px] opacity-40 truncate">· {task.notes}</span>}
+              </div>
+            </div>
+          </button>
           <button onClick={onDelete} className="opacity-30 hover:opacity-100 p-1"><I.X size={14}/></button>
         </div>
       );
@@ -905,15 +1113,20 @@
     // ═════════════════════════════════════════════════════════════════════════
     // WEEK VIEW
     // ═════════════════════════════════════════════════════════════════════════
-    function WeekView({ state }) {
+    function WeekView({ state, minutesGoal }) {
       const days = useMemo(() => {
         const out = [];
         for (let i = 27; i >= 0; i--) {
           const d = new Date(); d.setDate(d.getDate() - i);
           const k = dateKey(d);
           const logs = state.logs.filter(l => l.date === k);
-          const req = new Set(logs.filter(l => BLOCKS[l.block]?.required).map(l => l.block)).size;
-          out.push({ date: d, key: k, requiredX: req, logs, xp: logs.reduce((s,l) => s + l.xp, 0) });
+          // Required X with new progress definition
+          const reqBlocks = new Set();
+          logs.forEach(l => {
+            if (BLOCKS[l.block]?.required && (l.note || l.subtaskId || l.minutes > 0)) reqBlocks.add(l.block);
+          });
+          const minutes = logs.reduce((s, l) => s + (l.minutes || 0), 0);
+          out.push({ date: d, key: k, requiredX: reqBlocks.size, logs, xp: logs.reduce((s,l) => s + l.xp, 0), minutes });
         }
         return out;
       }, [state]);
@@ -921,14 +1134,20 @@
       const won = last7.filter(d => d.requiredX >= 3).length;
       const zero = last7.filter(d => d.requiredX === 0).length;
       const wXp = last7.reduce((s,d) => s + d.xp, 0);
+      const wMin = last7.reduce((s,d) => s + d.minutes, 0);
+      const goalHits = last7.filter(d => d.minutes >= minutesGoal).length;
 
       return (
         <div>
           <h2 className="font-display text-[28px] italic mb-5">la settimana</h2>
-          <div className="grid grid-cols-3 gap-2 mb-6">
+          <div className="grid grid-cols-3 gap-2 mb-3">
             <Stat label="Vinte" value={won} suffix="/7" color="#D4A535"/>
             <Stat label="Zero" value={zero} suffix="/7" color={zero > 0 ? '#E8594F' : '#8FB562'}/>
             <Stat label="XP 7gg" value={wXp} suffix="" color="#5B93C7"/>
+          </div>
+          <div className="grid grid-cols-2 gap-2 mb-6">
+            <Stat label="Minuti 7gg" value={wMin} suffix="" color="#D4A535"/>
+            <Stat label={`${minutesGoal}+ min`} value={goalHits} suffix="/7" color={goalHits > 0 ? '#8FB562' : '#888'}/>
           </div>
           <div className="p-4 rounded-xl border" style={{ borderColor: 'rgba(255,255,255,0.06)', background: 'rgba(255,255,255,0.015)' }}>
             <div className="text-[10px] uppercase tracking-[0.2em] opacity-50 font-mono mb-3">ultimi 28 giorni</div>
@@ -943,17 +1162,17 @@
             </div>
           </div>
           <div className="mt-6 p-4 rounded-xl border" style={{ borderColor: 'rgba(255,255,255,0.06)', background: 'rgba(255,255,255,0.015)' }}>
-            <div className="text-[10px] uppercase tracking-[0.2em] opacity-50 font-mono mb-3">per blocco (7gg)</div>
+            <div className="text-[10px] uppercase tracking-[0.2em] opacity-50 font-mono mb-3">minuti per blocco (7gg)</div>
             {BLOCK_ORDER.map(bid => {
-              const count = last7.reduce((s,d) => s + d.logs.filter(l => l.block === bid).length, 0);
-              const max = Math.max(1, ...BLOCK_ORDER.map(b => last7.reduce((s,d) => s + d.logs.filter(l => l.block === b).length, 0)));
+              const mins = last7.reduce((s,d) => s + d.logs.filter(l => l.block === bid).reduce((m, l) => m + (l.minutes || 0), 0), 0);
+              const max = Math.max(1, ...BLOCK_ORDER.map(b => last7.reduce((s,d) => s + d.logs.filter(l => l.block === b).reduce((m, l) => m + (l.minutes || 0), 0), 0)));
               return (
                 <div key={bid} className="flex items-center gap-3 py-1.5">
                   <div className="text-[11px] uppercase tracking-wider font-mono w-28" style={{ color: BLOCKS[bid].accent }}>{BLOCKS[bid].name}</div>
                   <div className="flex-1 h-1.5 rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.04)' }}>
-                    <div className="h-full rounded-full transition-all" style={{ width: `${(count/max)*100}%`, background: BLOCKS[bid].accent }}/>
+                    <div className="h-full rounded-full transition-all" style={{ width: `${(mins/max)*100}%`, background: BLOCKS[bid].accent }}/>
                   </div>
-                  <div className="text-[11px] font-mono opacity-60 tabular-nums w-6 text-right">{count}</div>
+                  <div className="text-[11px] font-mono opacity-60 tabular-nums w-12 text-right">{mins}m</div>
                 </div>
               );
             })}
@@ -1061,6 +1280,344 @@
             </div>
             <button onClick={submit} disabled={!title.trim()} className="w-full py-3 rounded-lg font-medium text-sm disabled:opacity-30"
                     style={{ background: b.accent, color: '#0B0B0D' }}>Aggiungi</button>
+          </div>
+        </div>
+      );
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // TASK EDITOR — il cuore del task management v1.3
+    // ═════════════════════════════════════════════════════════════════════════
+    function TaskEditor({ task, logs, onClose, onUpdate, onDelete, onLogProgress, onUndoLog }) {
+      const b = BLOCKS[task.block];
+      const [title, setTitle] = useState(task.title);
+      const [notes, setNotes] = useState(task.notes || '');
+      const [block, setBlock] = useState(task.block);
+      const [priority, setPriority] = useState(task.priority || 2);
+      const [checklist, setChecklist] = useState(task.checklist || []);
+      const [newSubText, setNewSubText] = useState('');
+      const [showLog, setShowLog] = useState(false);
+      const [logNote, setLogNote] = useState('');
+      const [logMinutes, setLogMinutes] = useState(MINUTES_DEFAULT);
+      const [showMore, setShowMore] = useState(false);
+
+      // Sync local state when task changes externally
+      useEffect(() => {
+        setTitle(task.title);
+        setNotes(task.notes || '');
+        setBlock(task.block);
+        setPriority(task.priority || 2);
+        setChecklist(task.checklist || []);
+      }, [task.id, task.title, task.notes, task.block, task.priority, JSON.stringify(task.checklist)]);
+
+      const dirty = title !== task.title || notes !== (task.notes || '') || block !== task.block || priority !== task.priority;
+
+      const saveMeta = () => {
+        const updates = {};
+        if (title !== task.title) updates.title = title;
+        if (notes !== (task.notes || '')) updates.notes = notes;
+        if (block !== task.block) updates.block = block;
+        if (priority !== task.priority) updates.priority = priority;
+        if (Object.keys(updates).length) onUpdate(updates);
+      };
+
+      const addSubtask = () => {
+        const text = newSubText.trim();
+        if (!text) return;
+        const sub = { id: 's-' + Date.now() + '-' + Math.random().toString(36).slice(2,4), text, done: false };
+        const newCl = [...checklist, sub];
+        setChecklist(newCl);
+        setNewSubText('');
+        onUpdate({ checklist: newCl });
+      };
+
+      const toggleSubtask = (subId) => {
+        const sub = checklist.find(s => s.id === subId);
+        if (!sub) return;
+        const becomingDone = !sub.done;
+        const newCl = checklist.map(s => s.id === subId ? { ...s, done: becomingDone, doneAt: becomingDone ? new Date().toISOString() : null } : s);
+        setChecklist(newCl);
+
+        if (becomingDone) {
+          // Log progress: this counts as X if first of day on this block
+          onLogProgress({
+            note: sub.text,
+            subtaskId: subId,
+            minutes: 0,
+            checklistUpdate: newCl,
+          });
+        } else {
+          // Just update without log
+          onUpdate({ checklist: newCl });
+        }
+      };
+
+      const deleteSubtask = (subId) => {
+        const newCl = checklist.filter(s => s.id !== subId);
+        setChecklist(newCl);
+        onUpdate({ checklist: newCl });
+      };
+
+      const submitLog = () => {
+        const note = logNote.trim();
+        if (!note) return;
+        onLogProgress({
+          note,
+          minutes: Number(logMinutes) || 0,
+        });
+        setShowLog(false);
+        setLogNote('');
+        setLogMinutes(MINUTES_DEFAULT);
+      };
+
+      const closeTask = () => {
+        onLogProgress({
+          note: '✓ Chiusa',
+          minutes: 0,
+          closeTask: true,
+        });
+        onClose();
+      };
+
+      const reopenTask = () => {
+        onUpdate({ status: 'open' });
+      };
+
+      const checklistDone = checklist.filter(s => s.done).length;
+
+      return (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5"
+             style={{ background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(10px)' }} onClick={() => { saveMeta(); onClose(); }}>
+          <div onClick={e => e.stopPropagation()}
+               className="w-full max-w-xl rounded-t-3xl sm:rounded-2xl border p-5 pb-safe max-h-[92vh] overflow-y-auto"
+               style={{ background: '#141416', borderColor: 'rgba(255,255,255,0.08)' }}>
+
+            {/* Header */}
+            <div className="flex items-start justify-between mb-4">
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 mb-1">
+                  <button onClick={() => {
+                            const idx = BLOCK_ORDER.indexOf(block);
+                            setBlock(BLOCK_ORDER[(idx + 1) % BLOCK_ORDER.length]);
+                          }}
+                          className="text-[10px] uppercase tracking-[0.2em] font-mono font-semibold px-2 py-0.5 rounded"
+                          style={{ background: BLOCKS[block].accent, color: '#0B0B0D' }}>
+                    {BLOCKS[block].name}
+                  </button>
+                  <button onClick={() => setPriority(priority === 3 ? 1 : priority + 1)}
+                          className="text-[10px] uppercase tracking-wider font-mono px-2 py-0.5 rounded border"
+                          style={{ borderColor: 'rgba(255,255,255,0.15)', color: '#F0EDE6' }}>
+                    P{priority}
+                  </button>
+                  {task.status === 'done' && (
+                    <span className="text-[10px] uppercase tracking-wider font-mono px-2 py-0.5 rounded" style={{ background: 'rgba(143,181,98,0.2)', color: '#8FB562' }}>chiusa</span>
+                  )}
+                  {task.totalMinutes > 0 && (
+                    <span className="text-[10px] font-mono opacity-60">{task.totalMinutes} min totali</span>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-1">
+                <button onClick={() => setShowMore(!showMore)} className="opacity-60 p-1.5 hover:opacity-100">
+                  <I.MoreH size={18} />
+                </button>
+                <button onClick={() => { saveMeta(); onClose(); }} className="opacity-60 p-1.5 hover:opacity-100">
+                  <I.X size={18} />
+                </button>
+              </div>
+            </div>
+
+            {/* Title */}
+            <input value={title} onChange={e => setTitle(e.target.value)} onBlur={saveMeta}
+                   className="w-full bg-transparent font-display italic text-[24px] py-1 outline-none border-b mb-3"
+                   style={{ borderColor: dirty ? BLOCKS[block].accent : 'rgba(255,255,255,0.08)', color: '#F0EDE6' }} />
+
+            {/* Three-dots menu */}
+            {showMore && (
+              <div className="mb-4 p-3 rounded-lg space-y-2" style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)' }}>
+                <div className="text-[10px] uppercase tracking-[0.15em] opacity-50 font-mono mb-1">blocco</div>
+                <div className="flex flex-wrap gap-1.5 mb-3">
+                  {BLOCK_ORDER.map(bid => (
+                    <button key={bid} onClick={() => { setBlock(bid); }}
+                            className="px-3 py-1 rounded-full text-[10px] uppercase tracking-wider font-mono"
+                            style={{ background: block === bid ? BLOCKS[bid].accent : 'rgba(255,255,255,0.04)',
+                                     color: block === bid ? '#0B0B0D' : 'rgba(240,237,230,0.7)',
+                                     border: block === bid ? 'none' : '1px solid rgba(255,255,255,0.08)' }}>
+                      {BLOCKS[bid].name}
+                    </button>
+                  ))}
+                </div>
+                <div className="text-[10px] uppercase tracking-[0.15em] opacity-50 font-mono mb-1">priorità</div>
+                <div className="flex gap-1.5 mb-3">
+                  {[1,2,3].map(p => (
+                    <button key={p} onClick={() => setPriority(p)} className="flex-1 py-1.5 rounded text-[11px] uppercase tracking-wider font-mono"
+                            style={{ background: priority === p ? 'rgba(255,255,255,0.08)' : 'transparent',
+                                     border: priority === p ? `1px solid ${BLOCKS[block].accent}` : '1px solid rgba(255,255,255,0.08)',
+                                     color: priority === p ? BLOCKS[block].accent : 'rgba(240,237,230,0.6)' }}>
+                      P{p}
+                    </button>
+                  ))}
+                </div>
+                <button onClick={saveMeta}
+                        className="w-full py-2 rounded text-[11px] uppercase tracking-wider font-mono"
+                        style={{ background: 'rgba(212,165,53,0.15)', color: '#D4A535', border: '1px solid rgba(212,165,53,0.3)' }}>
+                  Salva modifiche
+                </button>
+                <button onClick={onDelete}
+                        className="w-full py-2 rounded text-[11px] uppercase tracking-wider font-mono mt-1"
+                        style={{ background: 'rgba(232,89,79,0.1)', color: '#E8594F', border: '1px solid rgba(232,89,79,0.25)' }}>
+                  Elimina task
+                </button>
+              </div>
+            )}
+
+            {/* Checklist */}
+            <div className="mb-4">
+              <div className="flex items-baseline justify-between mb-2">
+                <div className="text-[10px] uppercase tracking-[0.15em] opacity-60 font-mono">checklist</div>
+                {checklist.length > 0 && (
+                  <div className="text-[10px] font-mono opacity-50">{checklistDone} / {checklist.length}</div>
+                )}
+              </div>
+              <div className="space-y-1">
+                {checklist.map(s => (
+                  <div key={s.id} className="flex items-center gap-2 group py-0.5">
+                    <button onClick={() => toggleSubtask(s.id)}
+                            className="w-5 h-5 rounded border-2 flex items-center justify-center active:scale-90 flex-shrink-0"
+                            style={{ borderColor: s.done ? BLOCKS[block].accent : 'rgba(255,255,255,0.25)',
+                                     background: s.done ? BLOCKS[block].accent : 'transparent' }}>
+                      {s.done && <I.Check size={11} stroke={3} style={{ color: '#0B0B0D' }}/>}
+                    </button>
+                    <span className="flex-1 text-[14px]" style={{ opacity: s.done ? 0.45 : 0.95, textDecoration: s.done ? 'line-through' : 'none' }}>
+                      {s.text}
+                    </span>
+                    <button onClick={() => deleteSubtask(s.id)}
+                            className="opacity-0 group-hover:opacity-50 hover:opacity-100 p-1">
+                      <I.X size={11}/>
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-2 flex gap-2">
+                <input value={newSubText} onChange={e => setNewSubText(e.target.value)}
+                       onKeyDown={e => e.key === 'Enter' && addSubtask()}
+                       placeholder="+ aggiungi passo"
+                       className="flex-1 bg-transparent text-[13px] py-2 px-2 outline-none border rounded"
+                       style={{ borderColor: 'rgba(255,255,255,0.08)', color: '#F0EDE6' }} />
+                {newSubText.trim() && (
+                  <button onClick={addSubtask}
+                          className="px-3 py-2 rounded text-[12px] font-mono"
+                          style={{ background: BLOCKS[block].accent, color: '#0B0B0D' }}>
+                    Aggiungi
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Notes */}
+            <div className="mb-4">
+              <div className="text-[10px] uppercase tracking-[0.15em] opacity-60 font-mono mb-2">note</div>
+              <textarea value={notes} onChange={e => setNotes(e.target.value)} onBlur={saveMeta}
+                        rows={3}
+                        placeholder="Pensieri, contesto, prossimi passi…"
+                        className="w-full bg-transparent text-[13px] p-2.5 outline-none border rounded resize-none"
+                        style={{ borderColor: 'rgba(255,255,255,0.08)', color: '#F0EDE6' }} />
+            </div>
+
+            {/* History */}
+            {logs.length > 0 && (
+              <div className="mb-4">
+                <div className="text-[10px] uppercase tracking-[0.15em] opacity-60 font-mono mb-2">storia ({logs.length})</div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {logs.map(l => {
+                    const d = new Date(l.timestamp);
+                    const dayLabel = d.toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' });
+                    const time = d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+                    return (
+                      <div key={l.id} className="text-[12px] p-2 rounded group flex items-start gap-2" style={{ background: 'rgba(255,255,255,0.025)' }}>
+                        <I.Check size={11} className="mt-0.5 flex-shrink-0" style={{ color: BLOCKS[l.block]?.accent, opacity: 0.6 }}/>
+                        <div className="flex-1 min-w-0">
+                          <div className="opacity-90">{l.note || l.title || '(senza nota)'}</div>
+                          <div className="text-[10px] opacity-40 font-mono mt-0.5">
+                            {dayLabel} {time}
+                            {l.minutes > 0 && ` · ${l.minutes} min`}
+                            {l.xp > 0 && ` · +${l.xp} XP`}
+                          </div>
+                        </div>
+                        <button onClick={() => { if (confirm('Annullare questo log?')) onUndoLog(l.id); }}
+                                className="opacity-0 group-hover:opacity-50 hover:opacity-100 p-1">
+                          <I.Undo size={11}/>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Quick log form */}
+            {showLog && (
+              <div className="mb-4 p-3 rounded-lg fade-in" style={{ background: BLOCKS[block].accentSoft, border: `1px solid ${BLOCKS[block].accentGlow}` }}>
+                <div className="text-[10px] uppercase tracking-[0.15em] font-mono mb-2" style={{ color: BLOCKS[block].accent }}>nuovo avanzamento</div>
+                <input value={logNote} onChange={e => setLogNote(e.target.value)}
+                       onKeyDown={e => e.key === 'Enter' && submitLog()}
+                       placeholder="Cosa hai fatto?" autoFocus
+                       className="w-full bg-transparent text-[14px] py-2 px-2 outline-none border rounded mb-2"
+                       style={{ borderColor: 'rgba(255,255,255,0.1)', color: '#F0EDE6' }} />
+                <div className="flex items-center gap-2 mb-3">
+                  <span className="text-[10px] uppercase tracking-wider font-mono opacity-60">minuti:</span>
+                  {MINUTES_QUICK.map(m => (
+                    <button key={m} onClick={() => setLogMinutes(m)}
+                            className="px-2.5 py-1 rounded text-[11px] font-mono"
+                            style={{ background: logMinutes === m ? BLOCKS[block].accent : 'rgba(255,255,255,0.05)',
+                                     color: logMinutes === m ? '#0B0B0D' : '#F0EDE6' }}>
+                      {m}
+                    </button>
+                  ))}
+                  <input type="number" value={logMinutes} onChange={e => setLogMinutes(Number(e.target.value) || 0)}
+                         className="w-14 bg-transparent text-[12px] py-1 px-2 outline-none border rounded text-center font-mono"
+                         style={{ borderColor: 'rgba(255,255,255,0.1)', color: '#F0EDE6' }} />
+                </div>
+                <div className="flex gap-2">
+                  <button onClick={submitLog} disabled={!logNote.trim()}
+                          className="flex-1 py-2 rounded text-[13px] font-medium disabled:opacity-30"
+                          style={{ background: BLOCKS[block].accent, color: '#0B0B0D' }}>
+                    Registra
+                  </button>
+                  <button onClick={() => { setShowLog(false); setLogNote(''); }}
+                          className="px-4 py-2 rounded text-[13px] opacity-60"
+                          style={{ border: '1px solid rgba(255,255,255,0.1)' }}>
+                    Annulla
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Action bar */}
+            {!showLog && (
+              <div className="flex gap-2 mt-2">
+                {task.status === 'open' ? (
+                  <>
+                    <button onClick={() => setShowLog(true)}
+                            className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 font-medium text-sm active:scale-[0.99]"
+                            style={{ background: BLOCKS[block].accent, color: '#0B0B0D' }}>
+                      <I.Zap size={15}/> Registra avanzamento
+                    </button>
+                    <button onClick={closeTask}
+                            className="px-4 py-3 rounded-lg flex items-center gap-1.5 text-sm border"
+                            style={{ borderColor: 'rgba(143,181,98,0.4)', color: '#8FB562', background: 'rgba(143,181,98,0.08)' }}>
+                      <I.Check size={14} stroke={2.5}/> Chiudi
+                    </button>
+                  </>
+                ) : (
+                  <button onClick={reopenTask}
+                          className="flex-1 py-3 rounded-lg flex items-center justify-center gap-2 text-sm border"
+                          style={{ borderColor: 'rgba(255,255,255,0.15)', color: '#F0EDE6' }}>
+                    <I.Undo size={14}/> Riapri task
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       );
