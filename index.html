@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
   <title>Scorecard — Mai Zero</title>
-  <meta name="app-version" content="1.3.0" />
+  <meta name="app-version" content="1.4.0" />
   <meta name="app-build-date" content="2026-04-29" />
   <!--
-    Scorecard PWA · v1.3.0 · build 2026-04-29
+    Scorecard PWA · v1.4.0 · build 2026-04-29
     Per verificare la versione: cerca "APP_VERSION" nello script.
   -->
 
@@ -65,7 +65,7 @@
     // ═════════════════════════════════════════════════════════════════════════
     // VERSION — bump every release so we know what's deployed
     // ═════════════════════════════════════════════════════════════════════════
-    const APP_VERSION = '1.3.0';
+    const APP_VERSION = '1.4.0';
     const APP_BUILD_DATE = '2026-04-29';
 
     const BLOCKS = {
@@ -577,6 +577,15 @@
         enqueueAndFlush('update_task', payload);
       };
 
+      // Cycle priority: P1 → P2 → P3 → P1 (with haptic feedback)
+      const cyclePriority = (task) => {
+        const current = Number(task.priority) || 2;
+        const next = current === 1 ? 2 : current === 2 ? 3 : 1;
+        updateTask(task.id, { priority: next });
+        if (navigator.vibrate) navigator.vibrate(10);
+        pushToast({ type: 'ok', text: `Priorità → P${next}` });
+      };
+
       const deleteTask = (id) => {
         const ns = { ...state, tasks: state.tasks.filter(t => t.id !== id) };
         setState(ns); saveCache(ns);
@@ -658,12 +667,14 @@
                          minutesToday={minutesToday} minutesGoal={minutesGoal}
                          pickForMe={pickForMe} setPickForMe={setPickForMe} pickNext={pickNext}
                          onOpenTask={(t) => setOpenTask(t)}
+                         onChangePriority={cyclePriority}
                          logAction={logAction} setAddModal={setAddModal} undoLast={undoLast} undoLog={undoLog} />
             )}
             {view === 'tasks' && (
               <TasksView state={state} logAction={logAction} deleteTask={deleteTask}
                          setAddModal={setAddModal} undoLog={undoLog}
-                         onOpenTask={(t) => setOpenTask(t)} />
+                         onOpenTask={(t) => setOpenTask(t)}
+                         onChangePriority={cyclePriority} />
             )}
             {view === 'week' && <WeekView state={state} minutesGoal={minutesGoal} />}
           </div>
@@ -774,7 +785,7 @@
     // TODAY VIEW
     // ═════════════════════════════════════════════════════════════════════════
 
-    function TodayView({ state, todayLogs, xEarnedToday, requiredXToday, dayStatus, isLate, minutesToday, minutesGoal, pickForMe, setPickForMe, pickNext, onOpenTask, logAction, setAddModal, undoLast, undoLog }) {
+    function TodayView({ state, todayLogs, xEarnedToday, requiredXToday, dayStatus, isLate, minutesToday, minutesGoal, pickForMe, setPickForMe, pickNext, onOpenTask, onChangePriority, logAction, setAddModal, undoLast, undoLog }) {
       const statusLabel = dayStatus === 'won' ? 'GIORNATA VINTA' : dayStatus === 'ok' ? 'GIORNATA OK' : dayStatus === 'min' ? 'MINIMA' : 'AZZERATA';
       const statusColor = dayStatus === 'won' ? '#D4A535' : dayStatus === 'ok' ? '#8FB562' : dayStatus === 'min' ? '#D4A535' : '#E8594F';
       const minutesPct = Math.min(1, minutesToday / Math.max(1, minutesGoal));
@@ -853,7 +864,7 @@
                 todayLogs={todayLogs.filter(l => l.block === bid)}
                 openTasks={state.tasks.filter(t => t.block === bid && t.status === 'open')}
                 onOpenTask={onOpenTask}
-                onLogQuick={(title) => logAction(bid, title, null, { note: title, minutes: MINUTES_DEFAULT })}
+                onChangePriority={onChangePriority}
                 onUndoLog={undoLog}
                 onAdd={() => setAddModal({ block: bid })} />
             ))}
@@ -906,10 +917,17 @@
       );
     }
 
-    function BlockCard({ block, earned, todayLogs, openTasks, onOpenTask, onLogQuick, onUndoLog, onAdd }) {
+    function BlockCard({ block, earned, todayLogs, openTasks, onOpenTask, onChangePriority, onUndoLog, onAdd }) {
       const [exp, setExp] = useState(false);
-      const top = openTasks.sort((a,b) => a.priority - b.priority).slice(0, exp ? 99 : 2);
-      const sug = block.suggestions.slice(0, 3);
+      const sorted = [...openTasks].sort((a, b) => {
+        if (a.priority !== b.priority) return a.priority - b.priority;
+        // Within same priority, newer first (assumes id starts with 't-' + timestamp)
+        return (b.id || '').localeCompare(a.id || '');
+      });
+      const VISIBLE = 3;
+      const visible = exp ? sorted : sorted.slice(0, VISIBLE);
+      const hidden = Math.max(0, sorted.length - VISIBLE);
+
       return (
         <div className="rounded-xl border overflow-hidden transition-all"
              style={{ borderColor: earned ? block.accentGlow : 'rgba(255,255,255,0.06)',
@@ -952,29 +970,30 @@
               </div>
             )}
 
-            <div className="space-y-1.5">
-              {top.map(t => (
-                <QuickRow key={t.id} task={t} accent={block.accent}
-                          onClick={() => onOpenTask && onOpenTask(t)} />
-              ))}
-              {!exp && openTasks.length > 2 && (
-                <button onClick={() => setExp(true)} className="text-[11px] opacity-50 px-2 py-1">+ {openTasks.length - 2} altre</button>
+            <div className="space-y-1">
+              {visible.length === 0 && (
+                <div className="text-[12px] opacity-40 italic px-2 py-2">Nessuna task. Tocca <span className="font-semibold">+ aggiungi</span> per crearne una.</div>
               )}
-              {exp && (<>
-                <div className="text-[10px] uppercase tracking-wider opacity-40 mt-2 px-2">suggerimenti rapidi</div>
-                {sug.map((s, i) => (
-                  <QuickRow key={i} title={s} suggestion accent={block.accent}
-                            onClick={() => onLogQuick && onLogQuick(s)} />
-                ))}
-              </>)}
+              {visible.map(t => (
+                <QuickRow key={t.id} task={t} accent={block.accent}
+                          onOpen={() => onOpenTask && onOpenTask(t)}
+                          onCyclePriority={() => onChangePriority && onChangePriority(t)} />
+              ))}
             </div>
 
             <div className="flex items-center gap-2 mt-3">
               <button onClick={onAdd} className="text-[11px] opacity-50 hover:opacity-80 flex items-center gap-1 px-2 py-1">
                 <I.Plus size={11}/> aggiungi
               </button>
-              {(openTasks.length > 2 || block.suggestions.length > 0) && (
-                <button onClick={() => setExp(!exp)} className="text-[11px] opacity-50 px-2 py-1 ml-auto">{exp ? 'comprimi' : 'espandi'}</button>
+              {hidden > 0 && !exp && (
+                <button onClick={() => setExp(true)} className="text-[11px] opacity-50 hover:opacity-80 px-2 py-1 ml-auto">
+                  vedi tutte ({sorted.length})
+                </button>
+              )}
+              {exp && hidden > 0 && (
+                <button onClick={() => setExp(false)} className="text-[11px] opacity-50 hover:opacity-80 px-2 py-1 ml-auto">
+                  comprimi
+                </button>
               )}
             </div>
           </div>
@@ -982,33 +1001,48 @@
       );
     }
 
-    function QuickRow({ task, title, suggestion, accent, onClick }) {
-      // If task is provided, render task (interactive opens editor); else render text suggestion
-      const displayTitle = task ? task.title : title;
-      const priority = task?.priority;
-      const pDot = priority === 1 ? accent : priority === 2 ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.2)';
-      const checklistDone = task?.checklist?.filter(c => c.done).length || 0;
-      const checklistTotal = task?.checklist?.length || 0;
+    function QuickRow({ task, accent, onOpen, onCyclePriority }) {
+      // Priority dot — clickable to cycle P1 → P2 → P3 → P1
+      const p = task.priority || 2;
+      const pColor = p === 1 ? accent : p === 2 ? 'rgba(240,237,230,0.55)' : 'rgba(240,237,230,0.25)';
+      const pBg    = p === 1 ? 'transparent' : 'transparent';
+      const pBorder= p === 1 ? accent : p === 2 ? 'rgba(240,237,230,0.4)' : 'rgba(240,237,230,0.2)';
+      const checklistDone = task.checklist?.filter(c => c.done).length || 0;
+      const checklistTotal = task.checklist?.length || 0;
       return (
-        <button onClick={onClick} className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-white/5 transition-colors text-left active:scale-[0.99]">
-          <I.Circle size={16} style={{ opacity: 0.4, color: suggestion ? 'rgba(255,255,255,0.4)' : accent }}/>
-          <span className="flex-1 text-[13px]" style={{ opacity: suggestion ? 0.6 : 0.9, fontStyle: suggestion ? 'italic' : 'normal' }}>{displayTitle}</span>
-          {checklistTotal > 0 && (
-            <span className="text-[10px] font-mono opacity-50">{checklistDone}/{checklistTotal}</span>
-          )}
-          {task?.totalMinutes > 0 && <span className="text-[10px] opacity-40 font-mono">{task.totalMinutes}m</span>}
-          {!suggestion && priority && <div className="w-1.5 h-1.5 rounded-full" style={{ background: pDot }}/>}
-        </button>
+        <div className="w-full flex items-center gap-2 px-1 py-1 rounded-lg hover:bg-white/5 transition-colors group">
+          {/* Priority pill — tap to cycle */}
+          <button onClick={(e) => { e.stopPropagation(); onCyclePriority && onCyclePriority(); }}
+                  title={`Priorità P${p} — tap per cambiare`}
+                  className="flex-shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-mono font-semibold border active:scale-90 transition-transform"
+                  style={{ borderColor: pBorder, color: pColor, background: pBg }}>
+            {p === 1 ? 'P1' : p === 2 ? 'P2' : 'P3'}
+          </button>
+          {/* Title — tap to open editor */}
+          <button onClick={onOpen} className="flex-1 flex items-center gap-2 text-left min-w-0 py-1.5 active:scale-[0.99]">
+            <span className="flex-1 text-[13px] truncate" style={{ opacity: 0.92 }}>{task.title}</span>
+            {checklistTotal > 0 && (
+              <span className="text-[10px] font-mono opacity-50 flex-shrink-0">{checklistDone}/{checklistTotal} ☑</span>
+            )}
+            {task.totalMinutes > 0 && (
+              <span className="text-[10px] opacity-40 font-mono flex-shrink-0">{task.totalMinutes}m</span>
+            )}
+            <I.Chevron size={12} className="opacity-20 group-hover:opacity-50 flex-shrink-0"/>
+          </button>
+        </div>
       );
     }
 
     // ═════════════════════════════════════════════════════════════════════════
     // TASKS VIEW
     // ═════════════════════════════════════════════════════════════════════════
-    function TasksView({ state, logAction, deleteTask, setAddModal, undoLog, onOpenTask }) {
+    function TasksView({ state, logAction, deleteTask, setAddModal, undoLog, onOpenTask, onChangePriority }) {
       const [filter, setFilter] = useState('all');
       const filtered = filter === 'all' ? state.tasks : state.tasks.filter(t => t.block === filter);
-      const open = filtered.filter(t => t.status === 'open').sort((a,b) => a.priority - b.priority);
+      const open = filtered.filter(t => t.status === 'open').sort((a, b) => {
+        if (a.priority !== b.priority) return a.priority - b.priority;
+        return (b.id || '').localeCompare(a.id || '');
+      });
       const done = filtered.filter(t => t.status === 'done').slice(-10).reverse();
 
       const findLastLogForTask = (taskId) => {
@@ -1031,7 +1065,10 @@
           </div>
 
           <div className="space-y-2">
-            {open.map(t => <TaskRow key={t.id} task={t} onOpen={() => onOpenTask && onOpenTask(t)} onDelete={() => deleteTask(t.id)} />)}
+            {open.map(t => <TaskRow key={t.id} task={t}
+                                     onOpen={() => onOpenTask && onOpenTask(t)}
+                                     onDelete={() => deleteTask(t.id)}
+                                     onCyclePriority={onChangePriority} />)}
             {open.length === 0 && <div className="text-center py-8 opacity-40 text-sm">Nessuna task aperta in questo blocco.</div>}
           </div>
 
@@ -1082,17 +1119,23 @@
       );
     }
 
-    function TaskRow({ task, onOpen, onDelete }) {
+    function TaskRow({ task, onOpen, onDelete, onCyclePriority }) {
       const b = BLOCKS[task.block];
       if (!b) return null;
+      const p = task.priority || 2;
+      const pColor = p === 1 ? b.accent : p === 2 ? 'rgba(240,237,230,0.55)' : 'rgba(240,237,230,0.25)';
+      const pBorder= p === 1 ? b.accent : p === 2 ? 'rgba(240,237,230,0.4)' : 'rgba(240,237,230,0.2)';
       const checklistDone = task.checklist?.filter(c => c.done).length || 0;
       const checklistTotal = task.checklist?.length || 0;
       return (
-        <div className="flex items-center gap-3 p-3 rounded-lg border group" style={{ borderColor: 'rgba(255,255,255,0.06)', background: 'rgba(255,255,255,0.015)' }}>
+        <div className="flex items-center gap-2.5 p-3 rounded-lg border group" style={{ borderColor: 'rgba(255,255,255,0.06)', background: 'rgba(255,255,255,0.015)' }}>
+          <button onClick={(e) => { e.stopPropagation(); onCyclePriority && onCyclePriority(task); }}
+                  title={`Priorità P${p} — tap per cambiare`}
+                  className="flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-[10px] font-mono font-semibold border active:scale-90"
+                  style={{ borderColor: pBorder, color: pColor, background: 'transparent' }}>
+            P{p}
+          </button>
           <button onClick={onOpen} className="flex-1 flex items-center gap-3 min-w-0 text-left active:scale-[0.99]">
-            <div className="w-6 h-6 rounded-full border-2 flex items-center justify-center" style={{ borderColor: b.accent }}>
-              <div className="w-2 h-2 rounded-full" style={{ background: b.accent, opacity: 0.5 }}/>
-            </div>
             <div className="flex-1 min-w-0">
               <div className="text-[14px] truncate">{task.title}</div>
               <div className="flex items-center gap-2 mt-0.5">
@@ -1240,6 +1283,7 @@
       const [title, setTitle] = useState('');
       const [priority, setPriority] = useState(2);
       const [selectedBlock, setSelectedBlock] = useState(block);
+      const [showExamples, setShowExamples] = useState(false);
       const ref = useRef(null);
       useEffect(() => { ref.current?.focus(); }, []);
       const b = BLOCKS[selectedBlock];
@@ -1253,8 +1297,23 @@
             </div>
             <input ref={ref} value={title} onChange={e => setTitle(e.target.value)} onKeyDown={e => e.key === 'Enter' && submit()}
                    placeholder="Cosa devi fare?"
-                   className="w-full bg-transparent text-[17px] py-3 outline-none border-b mb-4"
+                   className="w-full bg-transparent text-[17px] py-3 outline-none border-b mb-2"
                    style={{ borderColor: b.accent, caretColor: b.accent, color: '#F0EDE6' }} />
+            <button onClick={() => setShowExamples(!showExamples)}
+                    className="text-[11px] opacity-50 hover:opacity-80 mb-4 flex items-center gap-1">
+              {showExamples ? '✕ nascondi esempi' : `💡 esempi per ${b.name}`}
+            </button>
+            {showExamples && (
+              <div className="flex flex-wrap gap-1.5 mb-4 p-3 rounded-lg" style={{ background: 'rgba(255,255,255,0.02)' }}>
+                {b.suggestions.map((s, i) => (
+                  <button key={i} onClick={() => { setTitle(s); ref.current?.focus(); }}
+                          className="text-[11px] px-2.5 py-1.5 rounded-full italic opacity-80 hover:opacity-100 active:scale-95"
+                          style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', color: 'rgba(240,237,230,0.85)' }}>
+                    {s}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="mb-4">
               <div className="text-[10px] uppercase tracking-[0.15em] opacity-50 font-mono mb-2">blocco</div>
               <div className="flex flex-wrap gap-1.5">
